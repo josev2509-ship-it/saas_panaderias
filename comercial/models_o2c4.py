@@ -3,6 +3,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 class O2CBase(models.Model):
     empresa=models.ForeignKey("conduces.Empresa",on_delete=models.CASCADE);creado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True,blank=True,related_name="+");creado_en=models.DateTimeField(auto_now_add=True);actualizado_en=models.DateTimeField(auto_now=True)
@@ -95,14 +96,48 @@ class VersionFacturaVenta(models.Model):
     class Meta:constraints=[models.UniqueConstraint(fields=["factura","version"],name="o2c_verfac_uniq")]
 
 class NotaVentaBase(O2CBase):
-    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);motivo=models.TextField();ncf=models.CharField(max_length=30,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");total=models.DecimalField(max_digits=18,decimal_places=2,default=0)
+    MODALIDADES=[("COMERCIAL","Comercial"),("GUBERNAMENTAL","Gubernamental")]
+    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);fecha=models.DateField(default=timezone.localdate);modalidad=models.CharField(max_length=20,choices=MODALIDADES,default="COMERCIAL");motivo=models.TextField();comprobante=models.OneToOneField("conduces.ComprobanteFiscal",on_delete=models.PROTECT,null=True,blank=True,related_name="+");ncf=models.CharField(max_length=30,blank=True);ncf_modificado=models.CharField(max_length=30,blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);total=models.DecimalField(max_digits=18,decimal_places=2,default=0)
     class Meta:abstract=True
-class NotaCreditoVenta(NotaVentaBase):pass
+class NotaCreditoVenta(NotaVentaBase):
+    class Meta:constraints=[models.UniqueConstraint(fields=["empresa","numero"],name="o2c_nc_emp_num_uniq"),models.UniqueConstraint(fields=["empresa","ncf"],condition=~Q(ncf=""),name="o2c_nc_emp_ncf_uniq"),models.UniqueConstraint(fields=["empresa","clave_idempotencia"],condition=~Q(clave_idempotencia=""),name="o2c_nc_emp_idem_uniq")]
 class DetalleNotaCreditoVenta(models.Model):
-    nota=models.ForeignKey(NotaCreditoVenta,on_delete=models.CASCADE,related_name="detalles");descripcion=models.CharField(max_length=255);cantidad=models.DecimalField(max_digits=14,decimal_places=4);monto=models.DecimalField(max_digits=18,decimal_places=2)
-class NotaDebitoVenta(NotaVentaBase):pass
+    nota=models.ForeignKey(NotaCreditoVenta,on_delete=models.CASCADE,related_name="detalles");detalle_factura=models.ForeignKey(DetalleFacturaVenta,on_delete=models.PROTECT,null=True,blank=True);descripcion=models.CharField(max_length=255);cantidad=models.DecimalField(max_digits=14,decimal_places=4);precio_unitario=models.DecimalField(max_digits=18,decimal_places=4,default=0);subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto=models.DecimalField(max_digits=18,decimal_places=2)
+class NotaDebitoVenta(NotaVentaBase):
+    class Meta:constraints=[models.UniqueConstraint(fields=["empresa","numero"],name="o2c_nd_emp_num_uniq"),models.UniqueConstraint(fields=["empresa","ncf"],condition=~Q(ncf=""),name="o2c_nd_emp_ncf_uniq"),models.UniqueConstraint(fields=["empresa","clave_idempotencia"],condition=~Q(clave_idempotencia=""),name="o2c_nd_emp_idem_uniq")]
 class DetalleNotaDebitoVenta(models.Model):
-    nota=models.ForeignKey(NotaDebitoVenta,on_delete=models.CASCADE,related_name="detalles");descripcion=models.CharField(max_length=255);cantidad=models.DecimalField(max_digits=14,decimal_places=4);monto=models.DecimalField(max_digits=18,decimal_places=2)
+    nota=models.ForeignKey(NotaDebitoVenta,on_delete=models.CASCADE,related_name="detalles");detalle_factura=models.ForeignKey(DetalleFacturaVenta,on_delete=models.PROTECT,null=True,blank=True);descripcion=models.CharField(max_length=255);cantidad=models.DecimalField(max_digits=14,decimal_places=4);precio_unitario=models.DecimalField(max_digits=18,decimal_places=4,default=0);subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto=models.DecimalField(max_digits=18,decimal_places=2)
+
+class SolicitudAnulacionNotaVenta(O2CBase):
+    TIPOS=[("CREDITO","Crédito"),("DEBITO","Débito")]
+    ESTADOS=[("SOLICITADA","Solicitada"),("AUTORIZADA","Autorizada"),("RECHAZADA","Rechazada"),("EJECUTADA","Ejecutada")]
+    ESTADOS_FISCALES=[("NO_APLICA","No aplica"),("PENDIENTE_GESTION_FISCAL","Pendiente de gestión fiscal"),("GESTION_FISCAL_CONFIRMADA","Gestión fiscal confirmada")]
+    tipo_nota=models.CharField(max_length=10,choices=TIPOS)
+    nota_credito=models.ForeignKey(NotaCreditoVenta,on_delete=models.PROTECT,null=True,blank=True,related_name="solicitudes_anulacion")
+    nota_debito=models.ForeignKey(NotaDebitoVenta,on_delete=models.PROTECT,null=True,blank=True,related_name="solicitudes_anulacion")
+    estado=models.CharField(max_length=12,choices=ESTADOS,default="SOLICITADA")
+    estado_fiscal=models.CharField(max_length=30,choices=ESTADOS_FISCALES,default="NO_APLICA")
+    motivo=models.TextField()
+    clave_idempotencia=models.CharField(max_length=64)
+    solicitado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="solicitudes_anulacion_notas")
+    solicitado_en=models.DateTimeField(auto_now_add=True)
+    autorizado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="autorizaciones_anulacion_notas")
+    autorizado_en=models.DateTimeField(null=True,blank=True)
+    ejecutado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="ejecuciones_anulacion_notas")
+    ejecutado_en=models.DateTimeField(null=True,blank=True)
+    asiento_reversion_id=models.PositiveBigIntegerField(null=True,blank=True)
+    class Meta:
+        constraints=[
+            models.CheckConstraint(condition=(Q(tipo_nota="CREDITO",nota_credito__isnull=False,nota_debito__isnull=True)|Q(tipo_nota="DEBITO",nota_credito__isnull=True,nota_debito__isnull=False)),name="o2c_solanu_nota_tipo_ck"),
+            models.UniqueConstraint(fields=["empresa","clave_idempotencia"],name="o2c_solanu_emp_idem_uniq"),
+        ]
+        permissions=[
+            ("solicitar_anulacion_nota","Puede solicitar la anulación de notas de venta"),
+            ("autorizar_anulacion_nota","Puede autorizar la anulación de notas de venta"),
+            ("ejecutar_anulacion_nota","Puede ejecutar la anulación de notas de venta"),
+        ]
+    @property
+    def nota(self):return self.nota_credito if self.tipo_nota=="CREDITO" else self.nota_debito
 
 class CuentaPorCobrar(O2CBase):
     ESTADOS=[(x,x.replace("_"," ").title()) for x in ("PENDIENTE","PARCIAL","COBRADA","VENCIDA","EN_MORA","CEDIDA_FACTORING","EN_DISPUTA","CANCELADA")]

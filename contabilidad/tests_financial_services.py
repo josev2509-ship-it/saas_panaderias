@@ -1,4 +1,5 @@
 from datetime import date
+from calendar import monthrange
 from decimal import Decimal
 from io import BytesIO
 
@@ -28,11 +29,12 @@ class FinancialServiceTest(TestCase):
         plan = PlanCuenta.objects.create(empresa=self.empresa, codigo="BASE", nombre="Base", creado_por=self.user)
         self.debito = CuentaContable.objects.create(empresa=self.empresa, plan=plan, codigo="1101", nombre="Banco", tipo="ACTIVO", naturaleza="DEBITO", creado_por=self.user)
         self.credito = CuentaContable.objects.create(empresa=self.empresa, plan=plan, codigo="4101", nombre="Ingreso", tipo="INGRESO", naturaleza="CREDITO", creado_por=self.user)
-        self.periodo = PeriodoContable.objects.create(empresa=self.empresa, anio=2026, mes=8, fecha_inicio=date(2026, 8, 1), fecha_fin=date(2026, 8, 31), creado_por=self.user)
+        hoy=date.today()
+        self.periodo = PeriodoContable.objects.create(empresa=self.empresa, anio=hoy.year, mes=hoy.month, fecha_inicio=hoy.replace(day=1), fecha_fin=hoy.replace(day=monthrange(hoy.year, hoy.month)[1]), creado_por=self.user)
         self.diario = DiarioContable.objects.create(empresa=self.empresa, codigo="GENERAL", nombre="General", creado_por=self.user)
 
     def asiento(self):
-        return contabilizar(context=self.context, origen_tipo="PRUEBA", origen_id=1, concepto="Prueba", fecha=date(2026, 8, 2), lineas=[{"cuenta": self.debito, "debito": 100}, {"cuenta": self.credito, "credito": 100}])
+        return contabilizar(context=self.context, origen_tipo="PRUEBA", origen_id=1, concepto="Prueba", fecha=date.today(), lineas=[{"cuenta": self.debito, "debito": 100}, {"cuenta": self.credito, "credito": 100}])
 
     def test_cierre_reapertura_idempotentes_y_auditados(self):
         self.asiento()

@@ -13,7 +13,7 @@ from tesoreria.api import registrar_ingreso,revertir_movimiento
 
 from comercial.domain.o2c_full_events import *
 from comercial.models import FacturaVenta, ReciboCobro,NotaDebitoVenta,DetalleNotaDebitoVenta,MovimientoCxC,HistorialFacturaVenta,CesionFactoring,HistorialFactoring,HistorialCobro
-from comercial.application.o2c_full import emitir_nota_credito
+from comercial.application.o2c_full import emitir_nota_credito, emitir_nota_venta
 
 
 @dataclass(frozen=True)
@@ -53,23 +53,20 @@ def integrar_cobro(*,context,recibo_id,cuenta_bancaria_id=None,caja_id=None):
     _emit(context,CobroContabilizado,recibo,"cobro-contabilizado",asdict(dto));return dto
 
 @transaction.atomic
-def emitir_nota_credito_integrada(*,context,factura_id,monto,motivo,ncf=""):
+def emitir_nota_credito_integrada(*,context,factura_id,monto=None,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
     from comercial.models import NotaCreditoVenta
-    nota=NotaCreditoVenta.objects.filter(empresa=context.empresa,factura_id=factura_id,total=monto,motivo=motivo,estado="EMITIDA").first()
-    if nota is None:nota=emitir_nota_credito(context=context,factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf)
+    nota=NotaCreditoVenta.objects.filter(empresa=context.empresa,factura_id=factura_id,total=monto,motivo=motivo,estado="EMITIDA").first() if monto is not None and not lineas else None
+    if nota is None:nota=emitir_nota_credito(context=context,factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
     asiento=contabilizar_nota_credito_venta(context=replace(context,clave_idempotente=f"nota-credito:{nota.pk}"),nota=nota)
     _emit(context,NotaCreditoVentaContabilizada,nota,"nota-credito-contabilizada",{"asiento_id":asiento.asiento_id,"monto":str(nota.total)})
     return {"nota_id":nota.pk,"asiento_id":asiento.asiento_id,"saldo":str(nota.factura.cuenta_cobrar.saldo)}
 
 @transaction.atomic
-def emitir_nota_debito_integrada(*,context,factura_id,monto,motivo,ncf=""):
+def emitir_nota_debito_integrada(*,context,factura_id,monto=None,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
     factura=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa)
-    if factura.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite nota de débito.")
-    numero=obtener_siguiente_numero(empresa=context.empresa,tipo_documento="ND",usuario=context.usuario,context=replace(context,clave_idempotente=f"nota-debito-numero:{factura.pk}:{monto}"))
-    nota,creada=NotaDebitoVenta.objects.get_or_create(empresa=context.empresa,numero=numero,defaults={"factura":factura,"moneda":factura.moneda,"tasa_cambio":factura.tasa_cambio,"dimensiones":factura.dimensiones,"motivo":motivo,"ncf":ncf,"estado":"EMITIDA","total":monto,"creado_por":context.usuario})
+    nota=NotaDebitoVenta.objects.filter(empresa=context.empresa,factura=factura,total=monto,motivo=motivo,estado="EMITIDA").first() if monto is not None and not lineas else None
+    if nota is None:nota=emitir_nota_venta(context=context,tipo="DEBITO",factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
     cuenta=factura.cuenta_cobrar
-    if creada:
-        DetalleNotaDebitoVenta.objects.create(nota=nota,descripcion=motivo,cantidad=1,monto=monto);anterior=cuenta.saldo;cuenta.saldo+=nota.total;cuenta.monto_original+=nota.total;cuenta.estado="PENDIENTE" if anterior==0 else cuenta.estado;cuenta.save(update_fields=["saldo","monto_original","estado"]);MovimientoCxC.objects.create(cuenta=cuenta,tipo="NOTA_DEBITO",monto=nota.total,saldo_anterior=anterior,saldo_posterior=cuenta.saldo,referencia=nota.numero);_emit(context,NotaDebitoEmitida,nota,"nota-debito-emitida",{"monto":str(nota.total)})
     asiento=contabilizar_nota_debito_venta(context=replace(context,clave_idempotente=f"nota-debito:{nota.pk}"),nota=nota);_emit(context,NotaDebitoVentaContabilizada,nota,"nota-debito-contabilizada",{"asiento_id":asiento.asiento_id,"monto":str(nota.total)})
     return {"nota_id":nota.pk,"asiento_id":asiento.asiento_id,"saldo":str(cuenta.saldo)}
 

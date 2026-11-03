@@ -275,10 +275,14 @@ class ComprobanteFiscal(models.Model):
     TIPO_NCF = (
         ("B01", "B01 - Crédito fiscal"),
         ("B02", "B02 - Consumo"),
+        ("B03", "B03 - Nota de débito"),
+        ("B04", "B04 - Nota de crédito"),
         ("B14", "B14 - Régimen especial"),
         ("B15", "B15 - Gubernamental"),
         ("E31", "E31 - e-CF crédito fiscal"),
         ("E32", "E32 - e-CF consumo"),
+        ("E33", "E33 - Nota de débito electrónica"),
+        ("E34", "E34 - Nota de crédito electrónica"),
         ("E44", "E44 - e-CF gubernamental"),
         ("OTRO", "Otro"),
     )

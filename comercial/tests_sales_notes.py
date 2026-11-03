@@ -1,0 +1,210 @@
+from calendar import monthrange
+from datetime import date, timedelta
+from decimal import Decimal
+from io import BytesIO
+
+from django.contrib.auth.models import Group, Permission, User
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+from pypdf import PdfReader
+
+from catalogos.models import Moneda, MonedaEmpresa
+from comercial.application.o2c_full import emitir_nota_venta
+from comercial.application.note_cancellation import autorizar_anulacion_nota, ejecutar_anulacion_nota, solicitar_anulacion_nota
+from comercial.models import (
+    Cliente, CuentaPorCobrar, DetalleFacturaVenta, FacturaVenta,
+    MovimientoCxC, NotaCreditoVenta, NotaDebitoVenta, SolicitudAnulacionNotaVenta,
+)
+from conduces.models import ComprobanteFiscal, Empresa
+from contabilidad.models import AsientoContable, CuentaContable, DiarioContable, PeriodoContable, PlanCuenta, ReglaContabilizacion, ReversionContable
+from core.application.operation_context import OperationContext
+from comercial.application.financial_integration import emitir_nota_credito_integrada
+from auditoria.models import EventoAuditoria
+
+
+class SalesNotesTest(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user=User.objects.create_superuser("notes-owner","notes@example.invalid","x")
+        cls.other_user=User.objects.create_superuser("notes-other","other@example.invalid","x")
+        cls.approver=User.objects.create_user("notes-approver",password="x")
+        cls.executor=User.objects.create_user("notes-executor",password="x")
+        cls.empresa=Empresa.objects.create(usuario=cls.user,nombre="Panadería Fiscal",rnc="101000001")
+        cls.other=Empresa.objects.create(usuario=cls.other_user,nombre="Otra empresa")
+        moneda=Moneda.objects.create(codigo="DOP",nombre="Peso dominicano",simbolo="RD$")
+        cls.me=MonedaEmpresa.objects.create(empresa=cls.empresa,moneda=moneda,es_base=True)
+        cls.ome=MonedaEmpresa.objects.create(empresa=cls.other,moneda=moneda,es_base=True)
+        cls.cliente=Cliente.objects.create(empresa=cls.empresa,codigo="CLI-NOT",tipo_cliente=Cliente.Tipo.CLIENTE_PRIVADO,nombre_comercial="Institución pública",condicion_pago=Cliente.CondicionPago.CREDITO,moneda_comercial=cls.me,creado_por=cls.user)
+        cls.other_client=Cliente.objects.create(empresa=cls.other,codigo="CLI-OTHER",tipo_cliente=Cliente.Tipo.CLIENTE_PRIVADO,nombre_comercial="Otro",condicion_pago=Cliente.CondicionPago.CREDITO,moneda_comercial=cls.ome,creado_por=cls.other_user)
+        plan=PlanCuenta.objects.create(empresa=cls.empresa,codigo="NOTAS",nombre="Plan notas",creado_por=cls.user)
+        CuentaContable.objects.create(empresa=cls.empresa,plan=plan,codigo="1201-N",nombre="CxC notas",tipo="ACTIVO",naturaleza="DEBITO",creado_por=cls.user)
+        CuentaContable.objects.create(empresa=cls.empresa,plan=plan,codigo="4101-N",nombre="Ingreso notas",tipo="INGRESO",naturaleza="CREDITO",creado_por=cls.user)
+        hoy=date.today();PeriodoContable.objects.create(empresa=cls.empresa,anio=hoy.year,mes=hoy.month,fecha_inicio=hoy.replace(day=1),fecha_fin=hoy.replace(day=monthrange(hoy.year,hoy.month)[1]),creado_por=cls.user);DiarioContable.objects.create(empresa=cls.empresa,codigo="GENERAL",nombre="General",creado_por=cls.user)
+        for evento in ("NOTA_CREDITO_VENTA","NOTA_DEBITO_VENTA"):ReglaContabilizacion.objects.create(empresa=cls.empresa,evento=evento,configuracion={"debito":"4101-N" if evento=="NOTA_CREDITO_VENTA" else "1201-N","credito":"1201-N" if evento=="NOTA_CREDITO_VENTA" else "4101-N"},creado_por=cls.user)
+        cls.approver.user_permissions.add(Permission.objects.get(codename="autorizar_anulacion_nota"))
+        cls.executor.user_permissions.add(Permission.objects.get(codename="ejecutar_anulacion_nota"),Permission.objects.get(codename="contabilizar_asiento"))
+
+    def setUp(self):
+        self.ctx=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente=self._testMethodName)
+
+    def factura(self, *, numero="FV-1", ncf="B1500000001", empresa=None, cliente=None, moneda=None):
+        empresa=empresa or self.empresa;cliente=cliente or self.cliente;moneda=moneda or self.me
+        f=FacturaVenta.objects.create(empresa=empresa,numero=numero,cliente=cliente,moneda=moneda,fecha=date.today(),vence_el=date.today()+timedelta(days=30),ncf=ncf,estado="EMITIDA",subtotal=Decimal("1000"),impuesto=Decimal("180"),total=Decimal("1180"),creado_por=self.user)
+        d=DetalleFacturaVenta.objects.create(factura=f,descripcion="Pan fortificado",cantidad=Decimal("10"),precio=Decimal("100"),impuesto=Decimal("180"),total=Decimal("1180"))
+        CuentaPorCobrar.objects.create(empresa=empresa,factura=f,cliente=cliente,moneda=moneda,fecha_emision=f.fecha,fecha_vencimiento=f.vence_el,monto_original=f.total,saldo=f.total,creado_por=self.user)
+        return f,d
+
+    def comprobante(self,tipo,ncf):
+        return ComprobanteFiscal.objects.create(empresa=self.empresa,tipo=tipo,ncf=ncf,fecha_validez=date.today()+timedelta(days=30))
+
+    def test_credito_gubernamental_calcula_linea_y_reserva_b04(self):
+        f,d=self.factura();cf=self.comprobante("B04","B0400000001")
+        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Devolución parcial",modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"5"}])
+        self.assertEqual((nota.subtotal_gravado,nota.impuesto,nota.total),(Decimal("500.00"),Decimal("90.00"),Decimal("590.00")))
+        self.assertEqual((nota.ncf,nota.ncf_modificado,nota.comprobante_id),(cf.ncf,f.ncf,cf.pk));cf.refresh_from_db();self.assertTrue(cf.usado)
+        f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("590.00"));self.assertTrue(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="NOTA_CREDITO").exists())
+
+    def test_debito_electronico_usa_e33_y_aumenta_cxc(self):
+        f,d=self.factura(ncf="E310000000001");self.comprobante("E33","E330000000001")
+        nota=emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo="Flete posterior",modalidad="COMERCIAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.assertEqual(nota.ncf,"E330000000001");f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("1298.00"))
+
+    def test_credito_electronico_usa_e34(self):
+        f,d=self.factura(ncf="E310000000001");self.comprobante("E34","E340000000001")
+        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Descuento",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.assertEqual(nota.ncf,"E340000000001")
+
+    def test_comercial_sin_factura_fiscal_no_inventa_ncf(self):
+        f,d=self.factura(ncf="")
+        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste comercial",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.assertEqual((nota.modalidad,nota.ncf,nota.ncf_modificado),("COMERCIAL","",""))
+
+    def test_gubernamental_exige_ncf_original(self):
+        f,d=self.factura(ncf="")
+        with self.assertRaisesMessage(ValidationError,"NCF original"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_fiscal_exige_secuencia_disponible(self):
+        f,d=self.factura()
+        with self.assertRaisesMessage(ValidationError,"B04"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_ncf_vencido_no_se_reserva(self):
+        f,d=self.factura();vencido=ComprobanteFiscal.objects.create(empresa=self.empresa,tipo="B04",ncf="B0400000000",fecha_validez=date.today()-timedelta(days=1));vigente=self.comprobante("B04","B0400000001")
+        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        vencido.refresh_from_db();self.assertFalse(vencido.usado);self.assertEqual(nota.comprobante_id,vigente.pk)
+
+    def test_cantidad_no_puede_exceder_factura(self):
+        f,d=self.factura();self.comprobante("B04","B0400000001")
+        with self.assertRaisesMessage(ValidationError,"cantidad"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"11"}])
+
+    def test_detalle_de_otra_factura_es_rechazado(self):
+        f,_=self.factura(numero="FV-1");_,otro=self.factura(numero="FV-2",ncf="B1500000002");self.comprobante("B04","B0400000001")
+        with self.assertRaisesMessage(ValidationError,"Producto"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":otro.pk,"cantidad":"1"}])
+
+    def test_factura_de_otra_empresa_no_es_accesible(self):
+        f,d=self.factura(empresa=self.other,cliente=self.other_client,moneda=self.ome,ncf="",numero="OTRA")
+        with self.assertRaises(FacturaVenta.DoesNotExist):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_solicitud_repetida_es_idempotente(self):
+        f,d=self.factura();self.comprobante("B04","B0400000001");args=dict(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Una sola vez",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        a=emitir_nota_venta(**args);b=emitir_nota_venta(**args);self.assertEqual(a.pk,b.pk);self.assertEqual(NotaCreditoVenta.objects.count(),1);f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("1062.00"))
+
+    def test_credito_sobre_factura_parcialmente_pagada_reduce_saldo(self):
+        f,d=self.factura();f.cuenta_cobrar.saldo=Decimal("500");f.cuenta_cobrar.estado="PARCIAL";f.cuenta_cobrar.save();self.comprobante("B04","B0400000001")
+        emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Crédito parcial",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("382.00"))
+
+    def test_credito_sobre_factura_totalmente_pagada_se_rechaza(self):
+        f,d=self.factura();f.cuenta_cobrar.saldo=0;f.cuenta_cobrar.estado="COBRADA";f.cuenta_cobrar.save()
+        with self.assertRaisesMessage(ValidationError,"excede el saldo"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Reembolso requerido",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_debito_sobre_factura_pagada_reabre_cxc(self):
+        f,d=self.factura();f.cuenta_cobrar.saldo=0;f.cuenta_cobrar.estado="COBRADA";f.cuenta_cobrar.save();self.comprobante("B03","B0300000001")
+        emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo="Cargo posterior",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);f.cuenta_cobrar.refresh_from_db();self.assertEqual((f.cuenta_cobrar.saldo,f.cuenta_cobrar.estado),(Decimal("118.00"),"PENDIENTE"))
+
+    def test_listado_detalle_y_pdf_respetan_tenant(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="PDF",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);self.client.force_login(self.user)
+        self.assertEqual(self.client.get(reverse("comercial:notas_lista",args=["credito"])).status_code,200)
+        self.assertEqual(self.client.get(reverse("comercial:nota_detalle",args=["credito",nota.pk])).status_code,200)
+        pdf=self.client.get(reverse("comercial:nota_pdf",args=["credito",nota.pk]));self.assertEqual((pdf.status_code,pdf["Content-Type"]),(200,"application/pdf"));self.assertTrue(pdf.content.startswith(b"%PDF"))
+        otro,_=self.factura(empresa=self.other,cliente=self.other_client,moneda=self.ome,ncf="",numero="OTRA");otra=NotaCreditoVenta.objects.create(empresa=self.other,numero="NC-X",factura=otro,motivo="X",total=1,creado_por=self.other_user)
+        self.assertEqual(self.client.get(reverse("comercial:nota_detalle",args=["credito",otra.pk])).status_code,404)
+
+    def test_pdf_gubernamental_refleja_formato_fiscal_de_referencia(self):
+        self.cliente.razon_social="Instituto Nacional de Bienestar Estudiantil";self.cliente.rnc_cedula="401505614";self.cliente.save(update_fields=["razon_social","rnc_cedula"])
+        f,d=self.factura();self.comprobante("B04","B0400000001")
+        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste gubernamental",modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.client.force_login(self.user);response=self.client.get(reverse("comercial:nota_pdf",args=["credito",nota.pk]))
+        texto="\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+        for esperado in ("NOTA DE CR","GUBERNAMENTAL","LIDO HASTA","Modificaci","CLIENTE:","RNC:","PRECIO SIN ITBIS","SUB-TOTAL PRODUCTOS EXENTOS","SUB-TOTAL PRODUCTOS GRAVADOS","FIRMA Y SELLO DE LA EMPRESA"):
+            self.assertIn(esperado,texto)
+        self.assertIn("B0400000001",texto);self.assertIn(f.ncf,texto);self.assertIn("401505614",texto)
+        self.assertIn("no constituye",texto);self.assertIn("aceptaci",texto);self.assertIn("ante la DGII",texto)
+
+    def test_usuario_sin_permiso_no_puede_emitir(self):
+        f,_=self.factura(ncf="");usuario=User.objects.create_user("sin-notas",password="x");self.client.force_login(usuario)
+        self.assertEqual(self.client.get(reverse("comercial:nota_crear",args=[f.pk])+"?tipo=credito").status_code,403)
+
+    def test_numeracion_interna_separada_por_tipo(self):
+        f,d=self.factura();self.comprobante("B04","B0400000001");self.comprobante("B03","B0300000001")
+        nc=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="NC",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        nd=emitir_nota_venta(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente="nd"),tipo="DEBITO",factura_id=f.pk,motivo="ND",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.assertTrue(nc.numero.startswith("NC-"));self.assertTrue(nd.numero.startswith("ND-"))
+
+    def test_nota_detallada_se_contabiliza(self):
+        f,d=self.factura(ncf="")
+        resultado=emitir_nota_credito_integrada(context=self.ctx,factura_id=f.pk,motivo="Integración contable",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.assertTrue(resultado["asiento_id"]);self.assertTrue(AsientoContable.objects.filter(pk=resultado["asiento_id"],empresa=self.empresa).exists())
+
+    def test_anulacion_credito_autorizada_revierte_cxc_contabilidad_y_conserva_ncf(self):
+        f,d=self.factura();cf=self.comprobante("B04","B0400000001")
+        resultado=emitir_nota_credito_integrada(context=self.ctx,factura_id=f.pk,motivo="Crédito reversible",modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);nota=NotaCreditoVenta.objects.get(pk=resultado["nota_id"])
+        solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Documento emitido por error")
+        self.assertEqual(solicitud.estado_fiscal,"PENDIENTE_GESTION_FISCAL")
+        autorizada=autorizar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.approver),solicitud_id=solicitud.pk)
+        ejecutada=ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=autorizada.pk)
+        nota.refresh_from_db();f.cuenta_cobrar.refresh_from_db();cf.refresh_from_db()
+        self.assertEqual((nota.estado,f.cuenta_cobrar.saldo,ejecutada.estado),("ANULADA",Decimal("1180.00"),"EJECUTADA"))
+        self.assertEqual(nota.ncf,"B0400000001");self.assertTrue(cf.usado)
+        self.assertTrue(ReversionContable.objects.filter(asiento_reversion_id=ejecutada.asiento_reversion_id).exists())
+        self.assertTrue(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="REVERSO",referencia=f"ANUL:{nota.numero}").exists())
+        self.assertTrue(EventoAuditoria.objects.filter(empresa=self.empresa,modulo="o2c_notas",object_id=solicitud.pk).count()>=3)
+        repetida=ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk);self.assertEqual(repetida.pk,solicitud.pk);self.assertEqual(MovimientoCxC.objects.filter(referencia=f"ANUL:{nota.numero}").count(),1)
+
+    def test_solicitante_no_puede_autorizar_y_sin_autorizacion_no_ejecuta(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Error")
+        with self.assertRaisesMessage(ValidationError,"solicitante"):autorizar_anulacion_nota(context=self.ctx,solicitud_id=solicitud.pk)
+        with self.assertRaisesMessage(ValidationError,"autorizada"):ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk)
+
+    def test_reversion_debito_con_pago_posterior_que_generaria_saldo_favor_se_bloquea(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo="Cargo",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="DEBITO",nota_id=nota.pk,motivo="Revertir cargo");autorizar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.approver),solicitud_id=solicitud.pk)
+        f.cuenta_cobrar.saldo=Decimal("50");f.cuenta_cobrar.save(update_fields=["saldo"])
+        with self.assertRaisesMessage(ValidationError,"saldo a favor"):ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk)
+        nota.refresh_from_db();solicitud.refresh_from_db();self.assertEqual((nota.estado,solicitud.estado),("EMITIDA","AUTORIZADA"))
+
+    def test_solicitud_anulacion_es_idempotente_y_aislada_por_empresa(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);args=dict(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Duplicada")
+        a=solicitar_anulacion_nota(**args);b=solicitar_anulacion_nota(**args);self.assertEqual(a.pk,b.pk);self.assertEqual(SolicitudAnulacionNotaVenta.objects.count(),1)
+        with self.assertRaises(NotaCreditoVenta.DoesNotExist):solicitar_anulacion_nota(context=OperationContext(empresa=self.other,usuario=self.other_user),tipo="CREDITO",nota_id=nota.pk,motivo="Cruce")
+
+    def test_endpoints_anulacion_rechazan_get(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);self.client.force_login(self.user)
+        self.assertEqual(self.client.get(reverse("comercial:nota_anulacion_solicitar",args=["credito",nota.pk])).status_code,405)
+
+    def test_permisos_anulacion_se_asignan_a_roles_sin_conceder_ejecucion_contable(self):
+        call_command("configurar_roles_comerciales",verbosity=0)
+        admin=Group.objects.get(name="Administrador Comercial");gerente=Group.objects.get(name="Gerente Comercial");facturacion=Group.objects.get(name="Facturación")
+        self.assertTrue(admin.permissions.filter(codename="ejecutar_anulacion_nota").exists())
+        self.assertTrue(gerente.permissions.filter(codename="solicitar_anulacion_nota").exists());self.assertTrue(gerente.permissions.filter(codename="autorizar_anulacion_nota").exists());self.assertFalse(gerente.permissions.filter(codename="ejecutar_anulacion_nota").exists())
+        self.assertTrue(facturacion.permissions.filter(codename="solicitar_anulacion_nota").exists())
+        self.assertFalse(admin.permissions.filter(codename="contabilizar_asiento").exists())
+
+    def test_usuario_sin_permiso_no_puede_solicitar_anulacion(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        with self.assertRaises(PermissionDenied):solicitar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=User.objects.create_user("sin-anular")),tipo="CREDITO",nota_id=nota.pk,motivo="No autorizado")

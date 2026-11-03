@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
@@ -13,9 +14,9 @@ from .services import cerrar_periodo,reabrir_periodo,revertir_asiento
 
 class AccountingHardeningTest(TestCase):
  def setUp(self):
-  self.u=User.objects.create_superuser("acct-hard","a@example.invalid","x");self.e=Empresa.objects.create(usuario=self.u,nombre="Accounting Hardening");m=Moneda.objects.create(codigo="DOP",nombre="Peso",simbolo="$");self.me=MonedaEmpresa.objects.create(empresa=self.e,moneda=m,es_base=True);self.ctx=OperationContext(empresa=self.e,usuario=self.u,clave_idempotente="acct-hard");self.p=PlanCuenta.objects.create(empresa=self.e,codigo="P",nombre="Plan",creado_por=self.u);self.d=CuentaContable.objects.create(empresa=self.e,plan=self.p,codigo="1101",nombre="Débito",tipo="ACTIVO",naturaleza="DEBITO",creado_por=self.u);self.c=CuentaContable.objects.create(empresa=self.e,plan=self.p,codigo="4101",nombre="Crédito",tipo="INGRESO",naturaleza="CREDITO",creado_por=self.u);self.per=PeriodoContable.objects.create(empresa=self.e,anio=2026,mes=8,fecha_inicio=date(2026,8,1),fecha_fin=date(2026,8,31),creado_por=self.u);self.diario=DiarioContable.objects.create(empresa=self.e,codigo="GENERAL",nombre="General",creado_por=self.u)
+  self.u=User.objects.create_superuser("acct-hard","a@example.invalid","x");self.e=Empresa.objects.create(usuario=self.u,nombre="Accounting Hardening");m=Moneda.objects.create(codigo="DOP",nombre="Peso",simbolo="$");self.me=MonedaEmpresa.objects.create(empresa=self.e,moneda=m,es_base=True);self.ctx=OperationContext(empresa=self.e,usuario=self.u,clave_idempotente="acct-hard");self.p=PlanCuenta.objects.create(empresa=self.e,codigo="P",nombre="Plan",creado_por=self.u);self.d=CuentaContable.objects.create(empresa=self.e,plan=self.p,codigo="1101",nombre="Débito",tipo="ACTIVO",naturaleza="DEBITO",creado_por=self.u);self.c=CuentaContable.objects.create(empresa=self.e,plan=self.p,codigo="4101",nombre="Crédito",tipo="INGRESO",naturaleza="CREDITO",creado_por=self.u);self.hoy=date.today();self.per=PeriodoContable.objects.create(empresa=self.e,anio=self.hoy.year,mes=self.hoy.month,fecha_inicio=self.hoy.replace(day=1),fecha_fin=self.hoy.replace(day=monthrange(self.hoy.year,self.hoy.month)[1]),creado_por=self.u);self.diario=DiarioContable.objects.create(empresa=self.e,codigo="GENERAL",nombre="General",creado_por=self.u)
  def lines(self,m=100):return [{"cuenta":self.d,"debito":m},{"cuenta":self.c,"credito":m}]
- def post(self,oid="1",concepto="Venta",lineas=None,**kw):return contabilizar(context=self.ctx,origen_tipo="TEST",origen_id=oid,concepto=concepto,lineas=lineas or self.lines(),fecha=date(2026,8,2),**kw)
+ def post(self,oid="1",concepto="Venta",lineas=None,**kw):return contabilizar(context=self.ctx,origen_tipo="TEST",origen_id=oid,concepto=concepto,lineas=lineas or self.lines(),fecha=self.hoy,**kw)
  def test_01_asiento_balanceado_valido(self):self.assertEqual(self.post().total_debito,self.post().total_credito)
  def test_02_asiento_desbalanceado_rechazado(self):
   with self.assertRaises(ValidationError):self.post(lineas=[{"cuenta":self.d,"debito":10},{"cuenta":self.c,"credito":9}])

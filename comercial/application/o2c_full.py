@@ -154,11 +154,73 @@ def solicitar_factoring(*,context,cuenta_id,factor,porcentaje,monto=None):
     if cedido<=0 or cedido>c.saldo:raise ValidationError("Monto de factoring inválido.")
     o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,porcentaje_anticipo=porcentaje,monto_cedido=cedido,moneda=c.moneda,tasa_cambio=c.factura.tasa_cambio,dimensiones=c.factura.dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
 
+def _reservar_ncf_nota(*, factura, tipo, modalidad):
+    """Reserva el NCF correcto; el diseño del documento no altera su tipo fiscal."""
+    from conduces.models import ComprobanteFiscal
+    if not factura.ncf:
+        if modalidad == "GUBERNAMENTAL":
+            raise ValidationError("La factura gubernamental debe tener un NCF original.")
+        return None
+    electronico = factura.ncf.upper().startswith("E")
+    tipo_ncf = ("E34" if electronico else "B04") if tipo == "CREDITO" else ("E33" if electronico else "B03")
+    comprobante = ComprobanteFiscal.objects.select_for_update().filter(
+        empresa=factura.empresa, tipo=tipo_ncf, usado=False,
+        fecha_validez__gte=timezone.localdate(),
+    ).order_by("ncf").first()
+    if not comprobante:
+        raise ValidationError(f"No existe un NCF {tipo_ncf} vigente y disponible.")
+    comprobante.usado=True;comprobante.fecha_uso=timezone.localdate();comprobante.save(update_fields=["usado","fecha_uso"])
+    return comprobante
+
+def _calcular_lineas_nota(factura, lineas):
+    resultado=[];exento=Decimal("0");gravado=Decimal("0");impuesto=Decimal("0")
+    detalles={d.pk:d for d in factura.detalles.all()}
+    for linea in lineas:
+        detalle=detalles.get(int(linea["detalle_id"]));cantidad=Decimal(str(linea["cantidad"]))
+        if not detalle or cantidad<=0 or cantidad>detalle.cantidad:raise ValidationError("Producto o cantidad de nota inválido.")
+        proporcion=cantidad/detalle.cantidad;total=(detalle.total*proporcion).quantize(Decimal("0.01"));tax=(detalle.impuesto*proporcion).quantize(Decimal("0.01"));base=total-tax
+        base_exenta=base if tax==0 else Decimal("0");base_gravada=base if tax else Decimal("0")
+        resultado.append({"detalle":detalle,"cantidad":cantidad,"precio":detalle.precio,"exento":base_exenta,"gravado":base_gravada,"impuesto":tax,"total":total})
+        exento+=base_exenta;gravado+=base_gravada;impuesto+=tax
+    if not resultado:raise ValidationError("Seleccione al menos un producto.")
+    return resultado,exento,gravado,impuesto,exento+gravado+impuesto
+
 @transaction.atomic
-def emitir_nota_credito(*,context,factura_id,monto,motivo,ncf=""):
-    f=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa);m=Decimal(monto)
-    if m<=0 or m>f.cuenta_cobrar.saldo:raise ValidationError("Monto de nota inválido.")
-    n=NotaCreditoVenta.objects.create(empresa=context.empresa,numero=_num(context,"NC"),factura=f,moneda=f.moneda,tasa_cambio=f.tasa_cambio,dimensiones=f.dimensiones,motivo=motivo,ncf=ncf,estado="EMITIDA",total=m,creado_por=context.usuario);DetalleNotaCreditoVenta.objects.create(nota=n,descripcion=motivo,cantidad=1,monto=m);c=f.cuenta_cobrar;anterior=c.saldo;c.saldo-=m;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";c.save();MovimientoCxC.objects.create(cuenta=c,tipo="NOTA_CREDITO",monto=m,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=n.numero);f.estado="NOTA_CREDITO_TOTAL" if c.saldo==0 else "NOTA_CREDITO_PARCIAL";f.save();_audit(context,n,"Nota de crédito emitida.");_emit(context,NotaCreditoEmitida,n,"emitida");return n
+def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lineas=None,monto=None,ncf=""):
+    if tipo not in {"CREDITO","DEBITO"} or modalidad not in {"COMERCIAL","GUBERNAMENTAL"}:raise ValidationError("Tipo o modalidad de nota inválido.")
+    if not motivo or not motivo.strip():raise ValidationError("El motivo es obligatorio.")
+    f=FacturaVenta.objects.select_for_update(of=("self",)).select_related("cuenta_cobrar").get(pk=factura_id,empresa=context.empresa)
+    if f.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite notas.")
+    if lineas:
+        calculadas,exento,gravado,impuesto,total=_calcular_lineas_nota(f,lineas)
+    else:
+        total=Decimal(str(monto));calculadas=[];exento=total;gravado=impuesto=Decimal("0")
+    if total<=0:raise ValidationError("El monto de la nota debe ser positivo.")
+    if modalidad=="GUBERNAMENTAL" and not f.ncf:raise ValidationError("La factura gubernamental debe tener un NCF original.")
+    payload=f"{tipo}|{factura_id}|{modalidad}|{motivo.strip()}|{total}|{[(x.get('detalle_id'),str(x.get('cantidad'))) for x in (lineas or [])]}|{context.clave_idempotente or ''}"
+    clave=hashlib.sha256(payload.encode("utf-8")).hexdigest();Modelo=NotaCreditoVenta if tipo=="CREDITO" else NotaDebitoVenta;Detalle=DetalleNotaCreditoVenta if tipo=="CREDITO" else DetalleNotaDebitoVenta
+    existente=Modelo.objects.filter(empresa=context.empresa,clave_idempotencia=clave).first()
+    if existente:return existente
+    c=f.cuenta_cobrar
+    if tipo=="CREDITO" and total>c.saldo:raise ValidationError("La nota de crédito excede el saldo pendiente.")
+    # Los flujos detallados nuevos siempre administran el NCF. La ruta heredada
+    # de ajuste global (sin líneas) conserva compatibilidad y no inventa un NCF.
+    comprobante=_reservar_ncf_nota(factura=f,tipo=tipo,modalidad=modalidad) if f.ncf and (lineas or modalidad=="GUBERNAMENTAL") else None
+    ncf_final=comprobante.ncf if comprobante else ""
+    n=Modelo.objects.create(empresa=context.empresa,numero=_num(context,"NC" if tipo=="CREDITO" else "ND"),factura=f,moneda=f.moneda,tasa_cambio=f.tasa_cambio,dimensiones=f.dimensiones,fecha=timezone.localdate(),modalidad=modalidad,motivo=motivo.strip(),comprobante=comprobante,ncf=ncf_final,ncf_modificado=f.ncf,clave_idempotencia=clave,estado="EMITIDA",subtotal_exento=exento,subtotal_gravado=gravado,impuesto=impuesto,total=total,creado_por=context.usuario)
+    if calculadas:
+        for x in calculadas:Detalle.objects.create(nota=n,detalle_factura=x["detalle"],descripcion=x["detalle"].descripcion,cantidad=x["cantidad"],precio_unitario=x["precio"],subtotal_exento=x["exento"],subtotal_gravado=x["gravado"],impuesto=x["impuesto"],monto=x["total"])
+    else:Detalle.objects.create(nota=n,descripcion=motivo,cantidad=1,precio_unitario=total,subtotal_exento=total,monto=total)
+    anterior=c.saldo
+    if tipo=="CREDITO":
+        c.saldo-=total;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";f.estado="NOTA_CREDITO_TOTAL" if c.saldo==0 else "NOTA_CREDITO_PARCIAL"
+    else:
+        c.saldo+=total;c.monto_original+=total;c.estado="PENDIENTE" if anterior==0 else c.estado
+    c.save();f.save(update_fields=["estado"]);MovimientoCxC.objects.create(cuenta=c,tipo=f"NOTA_{tipo}",monto=total,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=n.numero)
+    _audit(context,n,f"Nota de {tipo.lower()} emitida.");_emit(context,NotaCreditoEmitida if tipo=="CREDITO" else NotaDebitoEmitida,n,"emitida",{"monto":str(total)});return n
+
+def emitir_nota_credito(*,context,factura_id,monto,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
+    return emitir_nota_venta(context=context,tipo="CREDITO",factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
 
 @transaction.atomic
 def avanzar_factoring(*,context,pk,estado,monto=0):

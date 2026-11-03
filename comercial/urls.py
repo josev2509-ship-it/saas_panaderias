@@ -7,10 +7,17 @@ from . import crm_views
 from . import o2c_views
 from . import o2c_full_views
 from . import financial_views
+from . import note_views
 
 app_name = "comercial"
 
 urlpatterns = [
+    path("o2c/finanzas/notas/<str:tipo>/", note_views.notas_lista, name="notas_lista"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/", note_views.nota_detalle, name="nota_detalle"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/pdf/", note_views.nota_pdf, name="nota_pdf"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/anulacion/solicitar/", note_views.nota_anulacion_solicitar, name="nota_anulacion_solicitar"),
+    path("o2c/finanzas/notas/anulaciones/<int:pk>/<str:accion>/", note_views.nota_anulacion_accion, name="nota_anulacion_accion"),
+    path("o2c/finanzas/facturas/<int:pk>/notas/nueva/", note_views.nota_crear, name="nota_crear"),
     path("o2c/finanzas/facturas/<int:pk>/emitir/", financial_views.factura_emitir, name="fin_factura_emitir"),
     path("o2c/finanzas/facturas/<int:pk>/contabilizar/", financial_views.factura_contabilizar, name="fin_factura_contabilizar"),
     path("o2c/finanzas/facturas/<int:pk>/nota-credito/", financial_views.nota_credito, name="fin_nota_credito"),

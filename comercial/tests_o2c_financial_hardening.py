@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date,timedelta
 from decimal import Decimal
 from django.contrib.auth.models import User
@@ -18,11 +19,11 @@ class O2CFinancialHardeningTest(TestCase):
  def setUp(self):
   self.u=User.objects.create_superuser("o2cf-hard","o@example.invalid","x");self.e=Empresa.objects.create(usuario=self.u,nombre="O2C Financial");m=Moneda.objects.create(codigo="DOP",nombre="Peso",simbolo="$");self.me=MonedaEmpresa.objects.create(empresa=self.e,moneda=m,es_base=True);self.ctx=OperationContext(empresa=self.e,usuario=self.u,clave_idempotente="o2cf-hard");self.client=Cliente.objects.create(empresa=self.e,codigo="C1",tipo_cliente=Cliente.Tipo.CLIENTE_PRIVADO,nombre_comercial="Cliente",condicion_pago=Cliente.CondicionPago.CREDITO,dias_credito=30,limite_credito=10000,moneda_comercial=self.me,creado_por=self.u);p=PlanCuenta.objects.create(empresa=self.e,codigo="P",nombre="Plan",creado_por=self.u)
   for code,name,t,n in (("1102","Banco","ACTIVO","DEBITO"),("1201","CxC","ACTIVO","DEBITO"),("1301","Ret","ACTIVO","DEBITO"),("4101","Ingreso","INGRESO","CREDITO"),("6101","Gasto","GASTO","DEBITO")):CuentaContable.objects.create(empresa=self.e,plan=p,codigo=code,nombre=name,tipo=t,naturaleza=n,creado_por=self.u)
-  PeriodoContable.objects.create(empresa=self.e,anio=2026,mes=8,fecha_inicio=date(2026,8,1),fecha_fin=date(2026,8,31),creado_por=self.u);DiarioContable.objects.create(empresa=self.e,codigo="GENERAL",nombre="General",creado_por=self.u)
+  hoy=timezone.localdate();PeriodoContable.objects.create(empresa=self.e,anio=hoy.year,mes=hoy.month,fecha_inicio=hoy.replace(day=1),fecha_fin=hoy.replace(day=monthrange(hoy.year,hoy.month)[1]),creado_por=self.u);DiarioContable.objects.create(empresa=self.e,codigo="GENERAL",nombre="General",creado_por=self.u)
   for ev,cfg in (("FACTURA_VENTA",{"debito":"1201","credito":"4101"}),("NOTA_CREDITO_VENTA",{"debito":"4101","credito":"1201"}),("NOTA_DEBITO_VENTA",{"debito":"1201","credito":"4101"}),("COBRO",{"debito":"1102","credito":"1201"}),("FACTORING",{"banco":"1102","gasto":"6101","retencion":"1301","cxc":"1201"})):ReglaContabilizacion.objects.create(empresa=self.e,evento=ev,configuracion=cfg,creado_por=self.u)
   self.bank=CuentaBancariaEmpresa.objects.create(empresa=self.e,banco="Banco",numero_enmascarado="****1111",moneda=self.me)
  def invoice(self,num="F1",total=1000,state="EMITIDA"):
-  f=FacturaVenta.objects.create(empresa=self.e,numero=num,cliente=self.client,moneda=self.me,fecha=date(2026,8,3),vence_el=date(2026,9,3),estado=state,total=total,creado_por=self.u)
+  hoy=timezone.localdate();f=FacturaVenta.objects.create(empresa=self.e,numero=num,cliente=self.client,moneda=self.me,fecha=hoy,vence_el=hoy+timedelta(days=30),estado=state,total=total,creado_por=self.u)
   if state!="BORRADOR":CuentaPorCobrar.objects.create(empresa=self.e,factura=f,cliente=self.client,moneda=self.me,fecha_emision=f.fecha,fecha_vencimiento=f.vence_el,monto_original=total,saldo=total,creado_por=self.u)
   return f
  def receipt(self,cuenta,monto=100,num="R"):

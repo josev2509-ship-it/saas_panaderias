@@ -1,0 +1,221 @@
+from decimal import Decimal, InvalidOperation
+from io import BytesIO
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.http import HttpResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_http_methods
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.lib.units import inch
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+from conduces.services import obtener_empresa_usuario
+from core.application.operation_context import OperationContext
+from comercial.application.financial_integration import (
+    emitir_nota_credito_integrada,
+    emitir_nota_debito_integrada,
+)
+from comercial.application.note_cancellation import (
+    autorizar_anulacion_nota,
+    ejecutar_anulacion_nota,
+    rechazar_anulacion_nota,
+    solicitar_anulacion_nota,
+)
+from comercial.models import FacturaVenta, NotaCreditoVenta, NotaDebitoVenta, SolicitudAnulacionNotaVenta
+
+
+MODELOS = {"credito": NotaCreditoVenta, "debito": NotaDebitoVenta}
+
+
+def _empresa(request):
+    empresa = obtener_empresa_usuario(request)
+    if not empresa:
+        raise PermissionDenied
+    return empresa
+
+
+def _permiso(tipo, accion="view"):
+    return f"comercial.{accion}_nota{'credito' if tipo == 'credito' else 'debito'}venta"
+
+
+def _nota(empresa, tipo, pk):
+    modelo = MODELOS.get(tipo)
+    if not modelo:
+        raise PermissionDenied
+    return get_object_or_404(modelo.objects.select_related("factura", "factura__cliente", "moneda", "comprobante"), pk=pk, empresa=empresa)
+
+
+def _marco_gubernamental(canvas, doc):
+    canvas.saveState()
+    canvas.setLineWidth(1)
+    canvas.rect(.18 * inch, .18 * inch, letter[0] - .36 * inch, letter[1] - .36 * inch)
+    canvas.restoreState()
+
+
+def _pdf_gubernamental(story, *, nota, empresa, tipo, styles):
+    titulo = f"NOTA DE {'CRÉDITO' if tipo == 'credito' else 'DÉBITO'} GUBERNAMENTAL"
+    direccion = ", ".join(filter(None, [empresa.direccion, empresa.ciudad])) or "—"
+    emisor = [
+        Paragraph(f"<b>{empresa.nombre}</b>", styles["Normal"]),
+        Paragraph(direccion, styles["Normal"]),
+        Paragraph(f"Teléfono: {empresa.telefono or '—'}", styles["Normal"]),
+        Paragraph(f"RNC: {empresa.rnc or '—'}", styles["Normal"]),
+        Paragraph(f"FECHA: {nota.fecha.strftime('%d/%m/%Y')}", styles["Normal"]),
+    ]
+    fiscal = [
+        Paragraph(f"<b>{titulo}</b>", styles["Heading3"]),
+        Paragraph(f"NCF: {nota.ncf or 'No aplica'}", styles["Normal"]),
+        Paragraph(
+            f"VÁLIDO HASTA: {nota.comprobante.fecha_validez.strftime('%d/%m/%Y') if nota.comprobante_id and nota.comprobante.fecha_validez else 'N/A'}",
+            styles["Normal"],
+        ),
+        Paragraph(f"Modificación al NCF {nota.ncf_modificado or 'No aplica'}", styles["Normal"]),
+    ]
+    cabecera = Table([[emisor, fiscal]], colWidths=[4.05 * inch, 2.85 * inch])
+    cabecera.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 2), ("RIGHTPADDING", (0, 0), (-1, -1), 2)]))
+    cliente = nota.factura.cliente
+    cliente_nombre = cliente.razon_social or cliente.nombre_comercial or str(cliente)
+    datos_cliente = Table(
+        [["CLIENTE:", cliente_nombre], ["RNC:", cliente.rnc_cedula or "—"]],
+        colWidths=[1.15 * inch, 5.75 * inch],
+    )
+    datos_cliente.setStyle(TableStyle([("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 8), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story.extend([cabecera, Spacer(1, .38 * inch), datos_cliente, Spacer(1, .55 * inch)])
+
+    filas = [["PRODUCTO", "CANTIDAD", "PRECIO SIN ITBIS", "VALOR RD$"]]
+    for detalle in nota.detalles.all():
+        valor_sin_itbis = detalle.subtotal_exento + detalle.subtotal_gravado
+        filas.append([detalle.descripcion, str(detalle.cantidad), f"{detalle.precio_unitario:,.2f}", f"{valor_sin_itbis:,.2f}"])
+    productos = Table(filas, repeatRows=1, colWidths=[2.4 * inch, 1.25 * inch, 1.75 * inch, 1.5 * inch])
+    productos.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e5e5e5")),
+        ("GRID", (0, 0), (-1, -1), .65, colors.black),
+        ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+        ("ALIGN", (-1, 1), (-1, -1), "RIGHT"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("PADDING", (0, 0), (-1, -1), 5),
+    ]))
+    subtotal = nota.subtotal_exento + nota.subtotal_gravado
+    totales = [
+        ["SUB-TOTAL PRODUCTOS EXENTOS", f"{nota.subtotal_exento:,.2f}"],
+        ["SUB-TOTAL PRODUCTOS GRAVADOS", f"{nota.subtotal_gravado:,.2f}"],
+        ["SUB TOTAL", f"{subtotal:,.2f}"],
+        ["ITBIS", f"{nota.impuesto:,.2f}"],
+        ["TOTAL", f"{nota.total:,.2f}"],
+    ]
+    tabla_totales = Table(totales, colWidths=[5.4 * inch, 1.5 * inch])
+    tabla_totales.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+        ("FONTNAME", (1, 0), (1, -1), "Helvetica-Bold"),
+        ("BACKGROUND", (1, 0), (1, -1), colors.HexColor("#dddddd")),
+        ("BOX", (1, 0), (1, -1), .5, colors.black),
+        ("INNERGRID", (1, 0), (1, -1), .35, colors.black),
+        ("ALIGN", (1, 0), (1, -1), "RIGHT"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("PADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.extend([
+        productos,
+        tabla_totales,
+        Spacer(1, .38 * inch),
+        Paragraph("<b>FIRMA Y SELLO DE LA EMPRESA</b>", styles["Normal"]),
+        Spacer(1, .22 * inch),
+        Paragraph(
+            "Documento interno vinculado al comprobante fiscal original indicado. La asignación E33/E34 no constituye transmisión, recepción ni aceptación del e-CF ante la DGII; esos procesos requieren la integración fiscal autorizada correspondiente.",
+            styles["Normal"],
+        ),
+    ])
+
+
+@login_required
+def notas_lista(request, tipo):
+    empresa = _empresa(request);modelo = MODELOS.get(tipo)
+    if not modelo or not request.user.has_perm(_permiso(tipo)):
+        raise PermissionDenied
+    notas = modelo.objects.filter(empresa=empresa).select_related("factura", "factura__cliente").order_by("-fecha", "-pk")
+    return render(request, "comercial/notas/lista.html", {"notas": notas, "tipo": tipo, "titulo": f"Notas de {tipo}"})
+
+
+@require_http_methods(["GET", "POST"])
+@login_required
+def nota_crear(request, pk):
+    empresa = _empresa(request)
+    factura = get_object_or_404(FacturaVenta.objects.prefetch_related("detalles"), pk=pk, empresa=empresa)
+    tipo = request.POST.get("tipo", request.GET.get("tipo", "credito")).lower()
+    if tipo not in MODELOS or not request.user.has_perm(_permiso(tipo, "add")):
+        raise PermissionDenied
+    if request.method == "POST":
+        lineas=[]
+        try:
+            for detalle in factura.detalles.all():
+                if request.POST.get(f"seleccionar_{detalle.pk}"):
+                    lineas.append({"detalle_id": detalle.pk, "cantidad": Decimal(request.POST.get(f"cantidad_{detalle.pk}", "0"))})
+            modalidad=request.POST.get("modalidad", "COMERCIAL")
+            motivo=request.POST.get("motivo", "").strip()
+            context=OperationContext(empresa=empresa,usuario=request.user,request=request,clave_idempotente=request.headers.get("Idempotency-Key", "") or f"nota-ui:{tipo}:{factura.pk}:{request.POST.get('token','')}")
+            servicio=emitir_nota_credito_integrada if tipo == "credito" else emitir_nota_debito_integrada
+            resultado=servicio(context=context,factura_id=factura.pk,motivo=motivo,modalidad=modalidad,lineas=lineas)
+            messages.success(request, f"Nota de {tipo} emitida correctamente.")
+            return redirect("comercial:nota_detalle", tipo=tipo, pk=resultado["nota_id"])
+        except (ValidationError, InvalidOperation, ValueError) as exc:
+            messages.error(request, "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc))
+    return render(request, "comercial/notas/form.html", {"factura": factura, "tipo": tipo})
+
+
+@login_required
+def nota_detalle(request, tipo, pk):
+    empresa=_empresa(request)
+    if not request.user.has_perm(_permiso(tipo)):raise PermissionDenied
+    nota=_nota(empresa,tipo,pk)
+    filtro={"nota_credito":nota} if tipo=="credito" else {"nota_debito":nota}
+    solicitudes=SolicitudAnulacionNotaVenta.objects.filter(empresa=empresa,**filtro).select_related("solicitado_por","autorizado_por","ejecutado_por").order_by("-pk")
+    return render(request,"comercial/notas/detalle.html",{"nota":nota,"tipo":tipo,"solicitudes_anulacion":solicitudes})
+
+
+@require_http_methods(["POST"])
+@login_required
+def nota_anulacion_solicitar(request,tipo,pk):
+    empresa=_empresa(request);tipo_servicio=tipo.upper();nota=_nota(empresa,tipo,pk)
+    try:
+        solicitud=solicitar_anulacion_nota(context=OperationContext(empresa=empresa,usuario=request.user,request=request,clave_idempotente=request.headers.get("Idempotency-Key","") or request.POST.get("token","")),tipo=tipo_servicio,nota_id=nota.pk,motivo=request.POST.get("motivo",""))
+        messages.success(request,f"Solicitud de anulación #{solicitud.pk} registrada.")
+    except ValidationError as exc:messages.error(request,"; ".join(exc.messages))
+    return redirect("comercial:nota_detalle",tipo=tipo,pk=pk)
+
+
+@require_http_methods(["POST"])
+@login_required
+def nota_anulacion_accion(request,pk,accion):
+    empresa=_empresa(request);context=OperationContext(empresa=empresa,usuario=request.user,request=request,clave_idempotente=request.headers.get("Idempotency-Key","") or request.POST.get("token",""))
+    solicitud=get_object_or_404(SolicitudAnulacionNotaVenta.objects.select_related("nota_credito","nota_debito"),pk=pk,empresa=empresa)
+    servicios={"autorizar":lambda:autorizar_anulacion_nota(context=context,solicitud_id=pk),"rechazar":lambda:rechazar_anulacion_nota(context=context,solicitud_id=pk,motivo=request.POST.get("motivo","")),"ejecutar":lambda:ejecutar_anulacion_nota(context=context,solicitud_id=pk)}
+    if accion not in servicios:raise PermissionDenied
+    try:servicios[accion]();messages.success(request,f"Solicitud de anulación {accion} completada.")
+    except ValidationError as exc:messages.error(request,"; ".join(exc.messages))
+    return redirect("comercial:nota_detalle",tipo=solicitud.tipo_nota.lower(),pk=solicitud.nota.pk)
+
+
+@login_required
+def nota_pdf(request, tipo, pk):
+    empresa=_empresa(request)
+    if not request.user.has_perm(_permiso(tipo)):raise PermissionDenied
+    nota=_nota(empresa,tipo,pk);buffer=BytesIO();doc=SimpleDocTemplate(buffer,pagesize=letter,rightMargin=.55*inch,leftMargin=.55*inch,topMargin=.55*inch,bottomMargin=.55*inch)
+    styles=getSampleStyleSheet();story=[];gubernamental=nota.modalidad=="GUBERNAMENTAL"
+    if gubernamental:
+        _pdf_gubernamental(story, nota=nota, empresa=empresa, tipo=tipo, styles=styles)
+        doc.build(story, onFirstPage=_marco_gubernamental, onLaterPages=_marco_gubernamental)
+        response=HttpResponse(buffer.getvalue(),content_type="application/pdf");response["Content-Disposition"]=f'attachment; filename="{nota.numero}.pdf"';return response
+    encabezado=f"NOTA DE {tipo.upper()}"
+    story += [Paragraph(empresa.nombre,styles["Title"]),Paragraph(encabezado,styles["Heading2"]),Spacer(1,8)]
+    datos=[["Número",nota.numero],["NCF",nota.ncf or "No aplica"],["NCF modificado",nota.ncf_modificado or "No aplica"],["Factura original",nota.factura.numero],["Fecha",nota.fecha.strftime("%d/%m/%Y")],["Cliente",str(nota.factura.cliente)],["Modalidad",nota.get_modalidad_display()],["Motivo",nota.motivo]]
+    tabla=Table(datos,colWidths=[1.45*inch,5.35*inch]);tabla.setStyle(TableStyle([("GRID",(0,0),(-1,-1),.4,colors.grey),("BACKGROUND",(0,0),(0,-1),colors.HexColor("#e8eef7")),("VALIGN",(0,0),(-1,-1),"TOP"),("FONTNAME",(0,0),(0,-1),"Helvetica-Bold"),("PADDING",(0,0),(-1,-1),6)]));story += [tabla,Spacer(1,14)]
+    filas=[["Descripción","Cantidad","Precio","Exento","Gravado","ITBIS","Total"]]
+    for d in nota.detalles.all():filas.append([d.descripcion,str(d.cantidad),f"{d.precio_unitario:,.2f}",f"{d.subtotal_exento:,.2f}",f"{d.subtotal_gravado:,.2f}",f"{d.impuesto:,.2f}",f"{d.monto:,.2f}"])
+    detalle=Table(filas,repeatRows=1,colWidths=[2.25*inch,.65*inch,.85*inch,.8*inch,.8*inch,.7*inch,.85*inch]);detalle.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#183153")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.35,colors.grey),("ALIGN",(1,1),(-1,-1),"RIGHT"),("FONTSIZE",(0,0),(-1,-1),8),("PADDING",(0,0),(-1,-1),5)]));story += [detalle,Spacer(1,12)]
+    totales=[["Subtotal exento",f"{nota.subtotal_exento:,.2f}"],["Subtotal gravado",f"{nota.subtotal_gravado:,.2f}"],["ITBIS",f"{nota.impuesto:,.2f}"],["TOTAL",f"{nota.total:,.2f}"]];t=Table(totales,colWidths=[5.7*inch,1.2*inch]);t.setStyle(TableStyle([("ALIGN",(1,0),(-1,-1),"RIGHT"),("FONTNAME",(0,-1),(-1,-1),"Helvetica-Bold"),("LINEABOVE",(0,-1),(-1,-1),1,colors.black)]));story.append(t)
+    doc.build(story);response=HttpResponse(buffer.getvalue(),content_type="application/pdf");response["Content-Disposition"]=f'attachment; filename="{nota.numero}.pdf"';return response
