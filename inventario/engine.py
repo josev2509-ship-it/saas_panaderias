@@ -90,7 +90,7 @@ class InventoryEngine:
     @transaction.atomic
     def release_commercial(*,context,reserva):
         _validate_company(context,reserva)
-        for d in reserva.detalles.select_for_update().select_related("lote"):
+        for d in reserva.detalles.select_for_update(of=("self",)).select_related("lote"):
             pendiente=Decimal(d.cantidad_reservada)-Decimal(d.cantidad_consumida)
             if d.lote_id and pendiente>0:LoteInventario.objects.filter(pk=d.lote_id).update(cantidad_reservada=F("cantidad_reservada")-pendiente)
         return reserva
@@ -100,7 +100,7 @@ class InventoryEngine:
     def confirm_commercial_outbound(*,context,reserva,referencia):
         _validate_company(context,reserva)
         movimientos=[]
-        for d in reserva.detalles.select_for_update().select_related("lote","producto"):
+        for d in reserva.detalles.select_for_update(of=("self",)).select_related("lote","producto"):
             cantidad=Decimal(d.cantidad_reservada)-Decimal(d.cantidad_consumida)
             if cantidad<=0:continue
             if d.lote_id:LoteInventario.objects.filter(pk=d.lote_id).update(cantidad_reservada=F("cantidad_reservada")-cantidad)

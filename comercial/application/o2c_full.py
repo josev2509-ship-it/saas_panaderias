@@ -191,17 +191,19 @@ def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lin
     if not motivo or not motivo.strip():raise ValidationError("El motivo es obligatorio.")
     f=FacturaVenta.objects.select_for_update(of=("self",)).select_related("cuenta_cobrar").get(pk=factura_id,empresa=context.empresa)
     if f.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite notas.")
+    c=f.cuenta_cobrar
+    if f.estado=="CEDIDA_FACTORING" or CesionFactoring.objects.filter(cuenta=c).exclude(estado__in=["RECHAZADA","CANCELADA"]).exists():raise ValidationError("La factura tiene una cesión de factoring activa y no admite notas.")
     if lineas:
         calculadas,exento,gravado,impuesto,total=_calcular_lineas_nota(f,lineas)
     else:
         total=Decimal(str(monto));calculadas=[];exento=total;gravado=impuesto=Decimal("0")
     if total<=0:raise ValidationError("El monto de la nota debe ser positivo.")
     if modalidad=="GUBERNAMENTAL" and not f.ncf:raise ValidationError("La factura gubernamental debe tener un NCF original.")
-    payload=f"{tipo}|{factura_id}|{modalidad}|{motivo.strip()}|{total}|{[(x.get('detalle_id'),str(x.get('cantidad'))) for x in (lineas or [])]}|{context.clave_idempotente or ''}"
+    clave_operacion=context.clave_idempotente or context.identificador_solicitud
+    payload=f"{tipo}|{factura_id}|{modalidad}|{motivo.strip()}|{total}|{[(x.get('detalle_id'),str(x.get('cantidad'))) for x in (lineas or [])]}|{clave_operacion}"
     clave=hashlib.sha256(payload.encode("utf-8")).hexdigest();Modelo=NotaCreditoVenta if tipo=="CREDITO" else NotaDebitoVenta;Detalle=DetalleNotaCreditoVenta if tipo=="CREDITO" else DetalleNotaDebitoVenta
     existente=Modelo.objects.filter(empresa=context.empresa,clave_idempotencia=clave).first()
     if existente:return existente
-    c=f.cuenta_cobrar
     if tipo=="CREDITO" and total>c.saldo:raise ValidationError("La nota de crédito excede el saldo pendiente.")
     # Los flujos detallados nuevos siempre administran el NCF. La ruta heredada
     # de ajuste global (sin líneas) conserva compatibilidad y no inventa un NCF.

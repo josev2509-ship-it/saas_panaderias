@@ -61,7 +61,11 @@ def _emit(context, clase, solicitud, sufijo, payload=None):
 def _nota_bloqueada(*, context, tipo, nota_id):
     modelo=MODELOS.get(tipo)
     if not modelo:raise ValidationError("Tipo de nota inválido.")
-    return modelo.objects.select_for_update().select_related("factura__cuenta_cobrar","comprobante").get(pk=nota_id,empresa=context.empresa)
+    return (
+        modelo.objects.select_for_update(of=("self",))
+        .select_related("factura__cuenta_cobrar", "comprobante")
+        .get(pk=nota_id, empresa=context.empresa)
+    )
 
 
 @transaction.atomic
@@ -95,7 +99,11 @@ def solicitar_anulacion_nota(*,context,tipo,nota_id,motivo):
 @transaction.atomic
 def autorizar_anulacion_nota(*,context,solicitud_id):
     _permiso(context,"autorizar_anulacion_nota")
-    solicitud=SolicitudAnulacionNotaVenta.objects.select_for_update().select_related("nota_credito","nota_debito").get(pk=solicitud_id,empresa=context.empresa)
+    solicitud=(
+        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
+        .select_related("nota_credito", "nota_debito")
+        .get(pk=solicitud_id, empresa=context.empresa)
+    )
     if solicitud.estado in {"AUTORIZADA","EJECUTADA"}:return solicitud
     if solicitud.estado!="SOLICITADA":raise ValidationError("La solicitud no está pendiente de autorización.")
     if solicitud.solicitado_por_id==getattr(context.usuario,"pk",None):raise ValidationError("La persona solicitante no puede autorizar la misma anulación.")
@@ -110,7 +118,11 @@ def rechazar_anulacion_nota(*,context,solicitud_id,motivo):
     _permiso(context,"autorizar_anulacion_nota")
     motivo=(motivo or "").strip()
     if not motivo:raise ValidationError("El motivo de rechazo es obligatorio.")
-    solicitud=SolicitudAnulacionNotaVenta.objects.select_for_update().select_related("nota_credito","nota_debito").get(pk=solicitud_id,empresa=context.empresa)
+    solicitud=(
+        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
+        .select_related("nota_credito", "nota_debito")
+        .get(pk=solicitud_id, empresa=context.empresa)
+    )
     if solicitud.estado=="RECHAZADA":return solicitud
     if solicitud.estado!="SOLICITADA":raise ValidationError("La solicitud no puede rechazarse en su estado actual.")
     solicitud.estado="RECHAZADA";solicitud.autorizado_por=context.usuario;solicitud.autorizado_en=timezone.now();solicitud.save(update_fields=["estado","autorizado_por","autorizado_en","actualizado_en"])
@@ -128,7 +140,11 @@ def _estado_documentos(cuenta):
 @transaction.atomic
 def ejecutar_anulacion_nota(*,context,solicitud_id):
     _permiso(context,"ejecutar_anulacion_nota")
-    solicitud=SolicitudAnulacionNotaVenta.objects.select_for_update().select_related("nota_credito","nota_debito").get(pk=solicitud_id,empresa=context.empresa)
+    solicitud=(
+        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
+        .select_related("nota_credito", "nota_debito")
+        .get(pk=solicitud_id, empresa=context.empresa)
+    )
     if solicitud.estado=="EJECUTADA":return solicitud
     if solicitud.estado!="AUTORIZADA" or not solicitud.autorizado_por_id:raise ValidationError("La anulación debe estar autorizada antes de ejecutarse.")
     nota=_nota_bloqueada(context=context,tipo=solicitud.tipo_nota,nota_id=solicitud.nota.pk)

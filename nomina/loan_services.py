@@ -39,10 +39,12 @@ def provision_payroll_loans(*, payroll, employee):
     total = Decimal("0")
     provisions = []
     from django.db.models import Q
-    loans = PrestamoEmpleado.objects.select_for_update().filter(
+    loans = PrestamoEmpleado.objects.select_for_update(of=("self",)).filter(
         empresa=payroll.empresa, empleado=employee, estado="ACTIVO", saldo__gt=0
     ).filter(Q(primera_nomina__isnull=True) | Q(primera_nomina__desde__lte=payroll.periodo.hasta))
-    for loan in loans.distinct().order_by("fecha", "pk"):
+    # ``primera_nomina`` es una FK, por lo que este JOIN no multiplica filas.
+    # Evitar DISTINCT permite conservar el bloqueo FOR UPDATE en PostgreSQL.
+    for loan in loans.order_by("fecha", "pk"):
         paid = loan.cuotas_detalle.filter(estado="APLICADA").count()
         if paid >= loan.cuotas:
             continue

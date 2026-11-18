@@ -82,6 +82,6 @@ class MulticurrencyDimensionsTest(TestCase):
     def test_18_balanza_transaccional_por_moneda(self):
         self.post(moneda=self.usd,tasa=self.tasa.tasa);rows=saldos(empresa=self.empresa,moneda=self.usd);self.assertEqual(sum(x["debito"] for x in rows),Decimal("100"))
     def test_19_resultados_por_proyecto(self):
-        self.post(dimensiones={"PROYECTO":self.proyecto.pk});self.assertEqual(estado_resultados(empresa=self.empresa,proyecto=self.proyecto.pk)["ingresos"],"100")
+        self.post(dimensiones={"PROYECTO":self.proyecto.pk});self.assertEqual(Decimal(estado_resultados(empresa=self.empresa,proyecto=self.proyecto.pk)["ingresos"]),Decimal("100"))
     def test_20_balance_por_moneda(self):
-        self.post(moneda=self.usd,tasa=self.tasa.tasa);self.assertEqual(balance_general(empresa=self.empresa,moneda=self.usd)["activo"],"100")
+        self.post(moneda=self.usd,tasa=self.tasa.tasa);self.assertEqual(Decimal(balance_general(empresa=self.empresa,moneda=self.usd)["activo"]),Decimal("100"))

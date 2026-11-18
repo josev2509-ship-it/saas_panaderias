@@ -1,5 +1,6 @@
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
+from uuid import uuid4
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -164,7 +165,7 @@ def nota_crear(request, pk):
             return redirect("comercial:nota_detalle", tipo=tipo, pk=resultado["nota_id"])
         except (ValidationError, InvalidOperation, ValueError) as exc:
             messages.error(request, "; ".join(exc.messages) if hasattr(exc, "messages") else str(exc))
-    return render(request, "comercial/notas/form.html", {"factura": factura, "tipo": tipo})
+    return render(request, "comercial/notas/form.html", {"factura": factura, "tipo": tipo, "token": request.POST.get("token") or uuid4().hex})
 
 
 @login_required

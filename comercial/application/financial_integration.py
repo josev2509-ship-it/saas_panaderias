@@ -29,7 +29,11 @@ def _emit(context, clase, obj, suffix, payload):
 
 @transaction.atomic
 def contabilizar_factura_emitida(*,context,factura_id,simular=False):
-    factura=FacturaVenta.objects.select_for_update().select_related("cuenta_cobrar").get(pk=factura_id,empresa=context.empresa)
+    factura=(
+        FacturaVenta.objects.select_for_update(of=("self",))
+        .select_related("cuenta_cobrar")
+        .get(pk=factura_id,empresa=context.empresa)
+    )
     if factura.estado not in {"EMITIDA","PARCIALMENTE_COBRADA","COBRADA"}:raise ValidationError("Solo se contabilizan facturas emitidas.")
     resultado=contabilizar_factura_venta(context=replace(context,clave_idempotente=f"factura-venta:{factura.pk}"),factura=factura,simular=simular)
     if simular:return resultado
@@ -54,9 +58,7 @@ def integrar_cobro(*,context,recibo_id,cuenta_bancaria_id=None,caja_id=None):
 
 @transaction.atomic
 def emitir_nota_credito_integrada(*,context,factura_id,monto=None,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
-    from comercial.models import NotaCreditoVenta
-    nota=NotaCreditoVenta.objects.filter(empresa=context.empresa,factura_id=factura_id,total=monto,motivo=motivo,estado="EMITIDA").first() if monto is not None and not lineas else None
-    if nota is None:nota=emitir_nota_credito(context=context,factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
+    nota=emitir_nota_credito(context=context,factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
     asiento=contabilizar_nota_credito_venta(context=replace(context,clave_idempotente=f"nota-credito:{nota.pk}"),nota=nota)
     _emit(context,NotaCreditoVentaContabilizada,nota,"nota-credito-contabilizada",{"asiento_id":asiento.asiento_id,"monto":str(nota.total)})
     return {"nota_id":nota.pk,"asiento_id":asiento.asiento_id,"saldo":str(nota.factura.cuenta_cobrar.saldo)}
@@ -64,8 +66,7 @@ def emitir_nota_credito_integrada(*,context,factura_id,monto=None,motivo,ncf="",
 @transaction.atomic
 def emitir_nota_debito_integrada(*,context,factura_id,monto=None,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
     factura=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa)
-    nota=NotaDebitoVenta.objects.filter(empresa=context.empresa,factura=factura,total=monto,motivo=motivo,estado="EMITIDA").first() if monto is not None and not lineas else None
-    if nota is None:nota=emitir_nota_venta(context=context,tipo="DEBITO",factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
+    nota=emitir_nota_venta(context=context,tipo="DEBITO",factura_id=factura_id,monto=monto,motivo=motivo,ncf=ncf,modalidad=modalidad,lineas=lineas)
     cuenta=factura.cuenta_cobrar
     asiento=contabilizar_nota_debito_venta(context=replace(context,clave_idempotente=f"nota-debito:{nota.pk}"),nota=nota);_emit(context,NotaDebitoVentaContabilizada,nota,"nota-debito-contabilizada",{"asiento_id":asiento.asiento_id,"monto":str(nota.total)})
     return {"nota_id":nota.pk,"asiento_id":asiento.asiento_id,"saldo":str(cuenta.saldo)}
@@ -80,7 +81,11 @@ def anular_factura_sin_cobros(*,context,factura_id,motivo):
 
 @transaction.atomic
 def desembolsar_factoring(*,context,cesion_id,cuenta_bancaria_id,comision=0,costo_financiero=0,retencion=0,referencia=""):
-    cesion=CesionFactoring.objects.select_for_update().select_related("cuenta__factura").get(pk=cesion_id,empresa=context.empresa)
+    cesion=(
+        CesionFactoring.objects.select_for_update(of=("self",))
+        .select_related("cuenta__factura")
+        .get(pk=cesion_id,empresa=context.empresa)
+    )
     if cesion.estado not in {"APROBADA","CEDIDA"}:raise ValidationError("La cesión no está aprobada para desembolso.")
     if cesion.cuenta.factura.estado in {"ANULADA","COBRADA"} or cesion.monto_cedido>cesion.cuenta.saldo:raise ValidationError("La factura no tiene saldo elegible.")
     comision,costo_financiero,retencion=map(Decimal,map(str,(comision,costo_financiero,retencion)));neto=cesion.monto_cedido-comision-costo_financiero-retencion

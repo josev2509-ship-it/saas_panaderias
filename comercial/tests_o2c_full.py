@@ -59,7 +59,7 @@ class OrderToCashE2ETest(TestCase):
         con=ConciliacionBancaria.objects.create(empresa=self.e,cuenta=self.banco,desde=timezone.localdate(),hasta=timezone.localdate(),saldo_banco=950,saldo_libros=950)
         for s in sugerencias:conciliar_linea(context=self.ctx,conciliacion=con,linea_id=s["linea_id"],movimiento_id=s["movimiento_id"],tipo=s["tipo"])
         completar_conciliacion(context=self.ctx,conciliacion=con);self.assertEqual(AsientoContable.objects.filter(empresa=self.e).count(),5)
-        reportes=estados(empresa=self.e);self.assertEqual(len(reportes["diario"]),5);self.assertEqual(reportes["resultados"]["resultado"],"950")
+        reportes=estados(empresa=self.e);self.assertEqual(len(reportes["diario"]),5);self.assertEqual(Decimal(reportes["resultados"]["resultado"]),Decimal("950"))
         tablero=dashboard(empresa=self.e);self.assertEqual(tablero["pendiente"],"0");self.assertEqual(tablero["movimientos_sin_conciliar"],0)
 
     def test_reserva_idempotente_y_tenant(self):

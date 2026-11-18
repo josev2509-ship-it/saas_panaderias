@@ -14,7 +14,7 @@ from catalogos.models import Moneda, MonedaEmpresa
 from comercial.application.o2c_full import emitir_nota_venta
 from comercial.application.note_cancellation import autorizar_anulacion_nota, ejecutar_anulacion_nota, solicitar_anulacion_nota
 from comercial.models import (
-    Cliente, CuentaPorCobrar, DetalleFacturaVenta, FacturaVenta,
+    CesionFactoring, Cliente, CuentaPorCobrar, DetalleFacturaVenta, FacturaVenta,
     MovimientoCxC, NotaCreditoVenta, NotaDebitoVenta, SolicitudAnulacionNotaVenta,
 )
 from conduces.models import ComprobanteFiscal, Empresa
@@ -115,6 +115,34 @@ class SalesNotesTest(TestCase):
         f,d=self.factura();self.comprobante("B04","B0400000001");args=dict(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Una sola vez",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
         a=emitir_nota_venta(**args);b=emitir_nota_venta(**args);self.assertEqual(a.pk,b.pk);self.assertEqual(NotaCreditoVenta.objects.count(),1);f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("1062.00"))
 
+    def test_dos_operaciones_iguales_con_claves_distintas_crean_dos_notas(self):
+        f,_=self.factura(ncf="")
+        primera=emitir_nota_credito_integrada(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente="ajuste-1"),factura_id=f.pk,monto=Decimal("100"),motivo="Mismo ajuste")
+        segunda=emitir_nota_credito_integrada(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente="ajuste-2"),factura_id=f.pk,monto=Decimal("100"),motivo="Mismo ajuste")
+        self.assertNotEqual(primera["nota_id"],segunda["nota_id"])
+        self.assertEqual(NotaCreditoVenta.objects.filter(factura=f).count(),2)
+
+    def test_factura_con_factoring_activo_no_admite_nota(self):
+        f,d=self.factura(ncf="")
+        CesionFactoring.objects.create(empresa=self.empresa,numero="FACT-1",cuenta=f.cuenta_cobrar,factor="Factor",porcentaje_anticipo=Decimal("80"),monto_cedido=Decimal("500"),creado_por=self.user)
+        with self.assertRaisesMessage(ValidationError,"factoring activa"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_factura_anulada_no_admite_nota(self):
+        f,d=self.factura(ncf="");f.estado="ANULADA";f.save(update_fields=["estado"])
+        with self.assertRaisesMessage(ValidationError,"no admite notas"):
+            emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+
+    def test_error_contable_revierte_nota_y_cxc(self):
+        f,d=self.factura(ncf="");saldo_inicial=f.cuenta_cobrar.saldo
+        ReglaContabilizacion.objects.filter(empresa=self.empresa,evento="NOTA_CREDITO_VENTA").delete()
+        with self.assertRaises(ValidationError):
+            emitir_nota_credito_integrada(context=self.ctx,factura_id=f.pk,motivo="Falla contable",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        f.cuenta_cobrar.refresh_from_db()
+        self.assertEqual(f.cuenta_cobrar.saldo,saldo_inicial)
+        self.assertFalse(NotaCreditoVenta.objects.filter(factura=f).exists())
+        self.assertFalse(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="NOTA_CREDITO").exists())
+
     def test_credito_sobre_factura_parcialmente_pagada_reduce_saldo(self):
         f,d=self.factura();f.cuenta_cobrar.saldo=Decimal("500");f.cuenta_cobrar.estado="PARCIAL";f.cuenta_cobrar.save();self.comprobante("B04","B0400000001")
         emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Crédito parcial",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("382.00"))
@@ -176,6 +204,27 @@ class SalesNotesTest(TestCase):
         self.assertTrue(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="REVERSO",referencia=f"ANUL:{nota.numero}").exists())
         self.assertTrue(EventoAuditoria.objects.filter(empresa=self.empresa,modulo="o2c_notas",object_id=solicitud.pk).count()>=3)
         repetida=ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk);self.assertEqual(repetida.pk,solicitud.pk);self.assertEqual(MovimientoCxC.objects.filter(referencia=f"ANUL:{nota.numero}").count(),1)
+
+    def test_anulacion_bloquea_solo_fila_principal_con_relaciones_opcionales(self):
+        factura, detalle = self.factura(ncf="")
+        nota = emitir_nota_venta(
+            context=self.ctx,
+            tipo="CREDITO",
+            factura_id=factura.pk,
+            motivo="Ajuste sin comprobante",
+            lineas=[{"detalle_id": detalle.pk, "cantidad": "1"}],
+        )
+
+        solicitud = solicitar_anulacion_nota(
+            context=self.ctx,
+            tipo="CREDITO",
+            nota_id=nota.pk,
+            motivo="Validar bloqueo PostgreSQL",
+        )
+
+        self.assertIsNone(nota.comprobante_id)
+        self.assertEqual(solicitud.nota_credito_id, nota.pk)
+        self.assertEqual(solicitud.estado, "SOLICITADA")
 
     def test_solicitante_no_puede_autorizar_y_sin_autorizacion_no_ejecuta(self):
         f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Error")
