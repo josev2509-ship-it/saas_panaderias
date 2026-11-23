@@ -3,7 +3,7 @@ from decimal import Decimal
 from io import BytesIO
 
 from django.contrib.auth.decorators import login_required, permission_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.http import HttpResponse
@@ -22,6 +22,7 @@ from core.application.operation_context import OperationContext
 from core.models import EventoDominio
 from tesoreria.models import ConciliacionBancaria, CuentaBancariaEmpresa, FlujoCajaProyectado, MovimientoTesoreria
 from conduces.services import obtener_empresa_usuario
+from conduces.tenant_context import es_admin_empresa
 
 
 MODULES = {
@@ -40,11 +41,6 @@ MODULES = {
         ("Entradas y salidas", "Movimientos trazables", "inventario:movimientos"), ("Producción", "Órdenes y avance", "inventario:produccion_dashboard"),
         ("Necesidades de materiales", "Requerimientos", "inventario:necesidades_materia_prima"), ("Recetas de producción", "Fórmulas versionadas", "inventario:recetas_lista"),
         ("Reportes", "Inventario y producción", "inventario:dashboard")]),
-    "administracion": ("Administración", "Configuración, seguridad, secuencias y auditoría.", [
-        ("Empresa", "Datos y preferencias", "mi_empresa"), ("Usuarios", "Accesos de la empresa", "mi_empresa"),
-        ("Roles y permisos", "Seguridad por función", "core:motor_dashboard"), ("Sucursales y lugares", "Estructura operativa", "catalogos:centro"),
-        ("Numeraciones", "Secuencias documentales", "core:secuencias"), ("Plantillas", "Documentos corporativos", "rrhh:documentos_centro"),
-        ("Parámetros", "Catálogos empresariales", "catalogos:centro"), ("Auditoría", "Eventos y trazabilidad", "core:motor_dashboard")]),
 }
 
 
@@ -62,6 +58,28 @@ def _audit(request, action, obj, before=None, after=None):
 
 @login_required
 def module_hub(request, module):
+    if module == "administracion":
+        empresa = _empresa(request)
+        cards = []
+        if es_admin_empresa(request.user, empresa):
+            cards.extend([
+                ("Empresa", "Datos y preferencias de la empresa", "mi_empresa"),
+                ("Usuarios", "Accesos limitados a la empresa activa", "mi_empresa"),
+                ("Suscripción y módulos", "Estado de la cuenta empresarial", "cuenta_estado"),
+            ])
+        if request.user.has_perm("core.view_transaction_engine"):
+            cards.append(("Motor transaccional y auditoría", "Diagnóstico técnico autorizado", "core:motor_dashboard"))
+        if request.user.has_perm("core.manage_document_sequences"):
+            cards.append(("Numeraciones", "Secuencias documentales", "core:secuencias"))
+        if not cards:
+            raise PermissionDenied
+        return render(request, "core/enterprise/module_hub.html", {
+            "empresa": empresa,
+            "module": module,
+            "title": "Administración",
+            "description": "Configuración empresarial y herramientas técnicas autorizadas.",
+            "cards": cards,
+        })
     if module not in MODULES:
         return HttpResponse(status=404)
     title, description, cards = MODULES[module]

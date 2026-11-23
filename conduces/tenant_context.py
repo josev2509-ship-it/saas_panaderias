@@ -87,6 +87,22 @@ def obtener_empresa_saas_usuario(user):
     )
 
 
+def es_admin_empresa(user, empresa_operativa=None):
+    """Valida el rol empresarial dentro del tenant efectivo del usuario."""
+    perfil = obtener_perfil_saas_usuario(user)
+    if perfil is None or perfil.rol != "admin_empresa":
+        return False
+
+    empresa_perfil = empresa_operativa_desde_saas(perfil.empresa)
+    if empresa_perfil is None:
+        return False
+
+    if empresa_operativa is not None and empresa_perfil.pk != empresa_operativa.pk:
+        return False
+
+    return True
+
+
 def empresa_operativa_desde_saas(empresa_saas):
     """
     Resuelve la Empresa operativa vinculada a una EmpresaSaaS.

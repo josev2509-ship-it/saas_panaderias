@@ -1,11 +1,16 @@
 """Contexto global del Enterprise Shell."""
 
 from .services import obtener_empresa_usuario
+from .tenant_context import es_admin_empresa
 
 
 def empresa_activa(request):
     """Mantiene tenant y módulos del sidebar en todas las vistas autenticadas."""
-    return {"empresa": obtener_empresa_usuario(request)}
+    empresa = obtener_empresa_usuario(request)
+    return {
+        "empresa": empresa,
+        "es_admin_empresa": es_admin_empresa(request.user, empresa),
+    }
 
 # ============================================================
 # CONTEXTO GLOBAL - MODO SOPORTE SASTRE

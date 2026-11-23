@@ -22,6 +22,10 @@
         </div>
     {% endif %}
 
+    {% if not puede_administrar_empresa %}
+        <div class="message warning">La configuración se muestra en modo consulta. Solo un administrador activo de esta empresa puede modificarla.</div>
+    {% endif %}
+
     <section class="card">
         <div class="section-header">
             <h3>Datos generales</h3>
@@ -302,57 +306,58 @@
 
             <div class="section-header module-header">
                 <h3>Módulos activos</h3>
-                <p>Activa o desactiva las funciones disponibles para esta empresa.</p>
+                <p>Estas capacidades son administradas por la plataforma y no pueden activarse desde este formulario.</p>
             </div>
 
             <div class="module-grid">
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_conduces" {% if empresa.modulo_conduces %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_conduces %}checked{% endif %}>
                     <span>📄 Conduces</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_centros" {% if empresa.modulo_centros %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_centros %}checked{% endif %}>
                     <span>🏫 Centros</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_menu" {% if empresa.modulo_menu %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_menu %}checked{% endif %}>
                     <span>📅 Menú diario</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_facturacion" {% if empresa.modulo_facturacion %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_facturacion %}checked{% endif %}>
                     <span>🧾 Facturación</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_reportes" {% if empresa.modulo_reportes %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_reportes %}checked{% endif %}>
                     <span>📊 Reportes</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_rutas" {% if empresa.modulo_rutas %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_rutas %}checked{% endif %}>
                     <span>🚚 Rutas</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_nomina" {% if empresa.modulo_nomina %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_nomina %}checked{% endif %}>
                     <span>👥 Nómina</span>
                 </label>
 
                 <label class="module-card">
-                    <input type="checkbox" name="modulo_inventario" {% if empresa.modulo_inventario %}checked{% endif %}>
+                    <input type="checkbox" disabled {% if empresa.modulo_inventario %}checked{% endif %}>
                     <span>📦 Inventario</span>
                 </label>
             </div>
 
-            <div class="form-actions">
+            {% if puede_administrar_empresa %}<div class="form-actions">
                 <button type="submit" class="btn">Guardar configuración</button>
-            </div>
+            </div>{% endif %}
         </form>
     </section>
 
+    {% if puede_administrar_empresa %}
     <section class="card">
         <div class="section-header">
             <h3>Crear usuario de la empresa</h3>
@@ -400,6 +405,7 @@
             </div>
         </form>
     </section>
+    {% endif %}
 
     <section class="table-card">
         <div class="section-header">

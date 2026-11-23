@@ -99,6 +99,7 @@ from .menu_planning import (
     puede_gestionar_planificacion,
     previsualizar_asignacion,
 )
+from .tenant_context import es_admin_empresa
 
 from .utils import (
     generar_pdf_conduce,
@@ -3264,9 +3265,12 @@ def mi_empresa(request):
         messages.error(request, "No se encontró una empresa asociada a este usuario.")
         return redirect("inicio")
 
-    perfil = PerfilUsuario.objects.filter(user=request.user).first()
+    perfil = PerfilUsuario.objects.filter(user=request.user, activo=True).first()
+    puede_administrar = es_admin_empresa(request.user, empresa)
 
     if request.method == "POST":
+        if not puede_administrar:
+            raise PermissionDenied
         empresa.nombre = request.POST.get("nombre", "").strip()
         empresa.rnc = request.POST.get("rnc", "").strip()
         empresa.direccion = request.POST.get("direccion", "").strip()
@@ -3304,15 +3308,6 @@ def mi_empresa(request):
                 empresa.sello_institucional.delete(save=False)
             empresa.sello_institucional = None
 
-        empresa.modulo_conduces = request.POST.get("modulo_conduces") == "on"
-        empresa.modulo_centros = request.POST.get("modulo_centros") == "on"
-        empresa.modulo_menu = request.POST.get("modulo_menu") == "on"
-        empresa.modulo_facturacion = request.POST.get("modulo_facturacion") == "on"
-        empresa.modulo_reportes = request.POST.get("modulo_reportes") == "on"
-        empresa.modulo_rutas = request.POST.get("modulo_rutas") == "on"
-        empresa.modulo_nomina = request.POST.get("modulo_nomina") == "on"
-        empresa.modulo_inventario = request.POST.get("modulo_inventario") == "on"
-
         empresa.save()
 
         empresa_saas = getattr(empresa, "empresa_saas", None)
@@ -3331,23 +3326,23 @@ def mi_empresa(request):
 
     usuarios = PerfilUsuario.objects.filter(
         empresa=perfil.empresa
-    ).select_related("user") if perfil and perfil.empresa else []
+    ).select_related("user") if puede_administrar and perfil and perfil.empresa else []
 
     return render(request, "mi_empresa.html", {
         "empresa": empresa,
         "usuarios": usuarios,
         "perfil": perfil,
+        "puede_administrar_empresa": puede_administrar,
     })
 
 
 @login_required(login_url="login_usuario")
 def crear_usuario_empresa(request):
     empresa = obtener_empresa(request)
-    perfil_actual = PerfilUsuario.objects.filter(user=request.user).first()
+    perfil_actual = PerfilUsuario.objects.filter(user=request.user, activo=True).first()
 
-    if not perfil_actual or perfil_actual.rol != "admin_empresa":
-        messages.error(request, "No tienes permisos para crear usuarios.")
-        return redirect("mi_empresa")
+    if not es_admin_empresa(request.user, empresa):
+        raise PermissionDenied
 
     if request.method == "POST":
         nombre = request.POST.get("nombre", "").strip()
@@ -3355,6 +3350,10 @@ def crear_usuario_empresa(request):
         correo = request.POST.get("correo", "").strip().lower()
         password = request.POST.get("password", "").strip()
         rol = request.POST.get("rol", "consulta").strip()
+
+        roles_validos = {valor for valor, _etiqueta in PerfilUsuario.ROLES}
+        if rol not in roles_validos:
+            raise PermissionDenied
 
         if not nombre or not correo or not password:
             messages.error(request, "Debe completar nombre, correo y contraseña.")
