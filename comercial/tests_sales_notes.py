@@ -173,7 +173,40 @@ class SalesNotesTest(TestCase):
         for esperado in ("NOTA DE CR","GUBERNAMENTAL","LIDO HASTA","Modificaci","CLIENTE:","RNC:","PRECIO SIN ITBIS","SUB-TOTAL PRODUCTOS EXENTOS","SUB-TOTAL PRODUCTOS GRAVADOS","FIRMA Y SELLO DE LA EMPRESA"):
             self.assertIn(esperado,texto)
         self.assertIn("B0400000001",texto);self.assertIn(f.ncf,texto);self.assertIn("401505614",texto)
-        self.assertIn("no constituye",texto);self.assertIn("aceptaci",texto);self.assertIn("ante la DGII",texto)
+        for esperado in (nota.numero, f.numero, f.fecha.strftime("%d/%m/%Y"), "Ajuste gubernamental"):
+            self.assertIn(esperado,texto)
+        self.assertNotIn("no constituye",texto);self.assertNotIn("E33/E34",texto)
+
+    def test_pdf_gubernamental_debito_incluye_documento_original_y_motivo(self):
+        f,d=self.factura(numero="FV-GOB-2026-002",ncf="B0100000123");self.comprobante("B03","B0300000001")
+        motivo="Cargo por diferencia documentada en el despacho institucional original"
+        nota=emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo=motivo,modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.client.force_login(self.user);response=self.client.get(reverse("comercial:nota_pdf",args=["debito",nota.pk]))
+        reader=PdfReader(BytesIO(response.content));texto="\n".join(page.extract_text() or "" for page in reader.pages)
+        self.assertEqual(len(reader.pages),1)
+        for esperado in ("NOTA DE D", "GUBERNAMENTAL", nota.numero, f.numero, f.ncf, f.fecha.strftime("%d/%m/%Y"), motivo, "B0300000001"):
+            self.assertIn(esperado,texto)
+
+    def test_pdf_tradicional_comercial_credito_y_debito_usan_diseno_aprobado(self):
+        self.client.force_login(self.user)
+        casos=(("CREDITO","B04","B0400000001","FV-COM-NC","B0100000201"),("DEBITO","B03","B0300000001","FV-COM-ND","B0100000202"))
+        for indice,(tipo,tipo_ncf,ncf,numero_factura,ncf_factura) in enumerate(casos,1):
+            f,d=self.factura(numero=numero_factura,ncf=ncf_factura);self.comprobante(tipo_ncf,ncf)
+            nota=emitir_nota_venta(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente=f"pdf-com-{indice}"),tipo=tipo,factura_id=f.pk,motivo=f"Motivo comercial {tipo}",modalidad="COMERCIAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+            response=self.client.get(reverse("comercial:nota_pdf",args=[tipo.lower(),nota.pk]));texto="\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+            titulo="NOTA DE CR" if tipo=="CREDITO" else "NOTA DE D"
+            for esperado in (titulo,nota.numero,ncf,f.numero,f.ncf,"PRODUCTO","PRECIO SIN ITBIS","FIRMA Y SELLO DE LA EMPRESA"):
+                self.assertIn(esperado,texto)
+            self.assertNotIn("GUBERNAMENTAL",texto);self.assertNotIn("E33/E34",texto)
+
+    def test_pdf_electronico_se_identifica_como_documento_interno(self):
+        self.client.force_login(self.user)
+        casos=(("CREDITO","E34","E340000000001","E310000000001"),("DEBITO","E33","E330000000001","E310000000002"))
+        for indice,(tipo,tipo_ncf,ncf,ncf_factura) in enumerate(casos,1):
+            f,d=self.factura(numero=f"FV-ECF-{indice}",ncf=ncf_factura);self.comprobante(tipo_ncf,ncf)
+            nota=emitir_nota_venta(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente=f"pdf-ecf-{indice}"),tipo=tipo,factura_id=f.pk,motivo="Referencia electrónica interna",modalidad="COMERCIAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+            response=self.client.get(reverse("comercial:nota_pdf",args=[tipo.lower(),nota.pk]));texto="\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+            self.assertIn(ncf,texto);self.assertIn("DOCUMENTO INTERNO",texto);self.assertIn("NO TRANSMITIDO",texto);self.assertIn("DGII",texto)
 
     def test_usuario_sin_permiso_no_puede_emitir(self):
         f,_=self.factura(ncf="");usuario=User.objects.create_user("sin-notas",password="x");self.client.force_login(usuario)
