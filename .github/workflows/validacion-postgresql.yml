@@ -1,0 +1,85 @@
+name: Validacion PostgreSQL PR 1
+
+on:
+  push:
+    branches:
+      - ci/validacion-postgresql-pr1
+
+permissions:
+  contents: read
+
+jobs:
+  validar-postgresql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: sastre_ci
+          POSTGRES_USER: sastre_ci
+          POSTGRES_PASSWORD: sastre_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sastre_ci -d sastre_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://sastre_ci:sastre_ci_password@127.0.0.1:5432/sastre_ci
+      DEBUG: "1"
+      SECRET_KEY: django-insecure-github-actions-only
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Obtener commit aprobado
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Instalar dependencias
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+
+      - name: Verificar configuracion Django
+        run: python manage.py check
+
+      - name: Confirmar PostgreSQL real
+        run: >-
+          python manage.py shell -c
+          "from django.db import connection;
+          print('DATABASE_VENDOR=' + connection.vendor);
+          assert connection.vendor == 'postgresql', connection.vendor"
+
+      - name: Aplicar migraciones desde cero
+        run: python manage.py migrate --noinput
+
+      - name: Verificar migracion 0049, tabla y unicidad
+        run: |
+          python manage.py showmigrations conduces
+          python manage.py shell -c "from django.db import connection; from django.db.migrations.recorder import MigrationRecorder; assert MigrationRecorder(connection).migration_qs.filter(app='conduces', name='0049_roles_empresariales').exists(); table='conduces_asignacionrolempresa'; assert table in connection.introspection.table_names(); constraints=connection.introspection.get_constraints(connection.cursor(), table); expected={'empresa_id','perfil_id','codigo_rol'}; assert any(c.get('unique') and set(c.get('columns') or []) == expected for c in constraints.values()), constraints; print('MIGRATION_0049=APPLIED TABLE=OK UNIQUE=OK')"
+
+      - name: Confirmar ausencia de migraciones nuevas
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Pruebas concurrentes NC ND en PostgreSQL
+        run: python manage.py test comercial.tests_notes_postgresql.NotesPostgreSQLConcurrencyTest --verbosity 2
+
+      - name: Regresion focal Usuarios Roles Facturacion NC ND CxC Anulacion y PDF
+        run: >-
+          python manage.py test
+          conduces.test_company_users_roles
+          conduces.test_company_configuration_access
+          conduces.test_facturacion_notas_integration
+          comercial.tests_sales_notes
+          comercial.tests_o2c_financial_hardening
+          comercial.tests_o2c_security_hardening
+          comercial.tests_o2c_http_security
+          --verbosity 2
