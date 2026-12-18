@@ -99,7 +99,7 @@ def permisos_resueltos(rol):
 @transaction.atomic
 def asignar_roles(*, actor, perfil, codigos, request=None):
     actor_perfil = PerfilUsuario.objects.select_for_update().get(user=actor, activo=True)
-    perfil = PerfilUsuario.objects.select_for_update().select_related("user", "empresa").get(pk=perfil.pk)
+    perfil = PerfilUsuario.objects.select_for_update().get(pk=perfil.pk)
     # Serializa los cambios administrativos del tenant para impedir que dos
     # solicitudes concurrentes retiren simultáneamente al último administrador.
     list(PerfilUsuario.objects.select_for_update().filter(empresa=perfil.empresa).values_list("pk", flat=True))
