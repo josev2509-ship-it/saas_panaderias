@@ -48,6 +48,42 @@
         </div>
     </section>
 
+    {% if puede_ver_facturas_o2c %}<section class="table-card">
+        <div class="section-header">
+            <h3>Notas sobre facturas comerciales (O2C)</h3>
+            <p>Estas facturas pertenecen al ciclo comercial O2C. Son distintas del histórico de facturación por conduces mostrado al final de esta pantalla.</p>
+            <div class="row-actions">
+                {% if perms.comercial.view_notacreditoventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:notas_lista' 'credito' %}">Consultar notas de crédito</a>{% endif %}
+                {% if perms.comercial.view_notadebitoventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:notas_lista' 'debito' %}">Consultar notas de débito</a>{% endif %}
+                {% if perms.comercial.view_facturaventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:o2c_full_lista' 'facturas' %}">Ver todas las facturas O2C</a>{% endif %}
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table>
+                <thead><tr><th>Número</th><th>Cliente</th><th>RNC/Cédula</th><th>Fecha</th><th>NCF original</th><th>Total</th><th>Saldo CxC</th><th>Estado</th><th>Acciones</th></tr></thead>
+                <tbody>
+                {% for factura_comercial in facturas_comerciales %}
+                    <tr>
+                        <td>{{ factura_comercial.numero }}</td>
+                        <td>{{ factura_comercial.cliente }}</td>
+                        <td>{{ factura_comercial.cliente.rnc_cedula|default:"—" }}</td>
+                        <td>{{ factura_comercial.fecha|date:"d/m/Y" }}</td>
+                        <td>{{ factura_comercial.ncf|default:"Sin NCF" }}</td>
+                        <td>RD$ {{ factura_comercial.total|floatformat:2 }}</td>
+                        <td>{% if factura_comercial.cuenta_cobrar %}RD$ {{ factura_comercial.cuenta_cobrar.saldo|floatformat:2 }}{% else %}—{% endif %}</td>
+                        <td>{{ factura_comercial.get_estado_display }}</td>
+                        <td><div class="row-actions">
+                            {% if perms.comercial.add_notacreditoventa and factura_comercial.puede_nota_credito %}<a class="btn btn-small" href="{% url 'comercial:nota_crear' factura_comercial.pk %}?tipo=credito">Nota de Crédito</a>{% endif %}
+                            {% if perms.comercial.add_notadebitoventa and factura_comercial.puede_nota_debito %}<a class="btn btn-small btn-secondary" href="{% url 'comercial:nota_crear' factura_comercial.pk %}?tipo=debito">Nota de Débito</a>{% endif %}
+                            {% if not factura_comercial.puede_nota_credito and not factura_comercial.puede_nota_debito %}<span class="text-muted">No elegible</span>{% endif %}
+                        </div></td>
+                    </tr>
+                {% empty %}<tr><td colspan="9">No existen facturas comerciales O2C para esta empresa.</td></tr>{% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>{% endif %}
+
     <section class="card">
         <div class="section-header">
             <h3>Crear factura</h3>
@@ -207,6 +243,8 @@
                     <select name="tipo" required>
                         <option value="B01">B01 - Crédito fiscal</option>
                         <option value="B02">B02 - Consumo</option>
+                        <option value="B03">B03 - Nota de débito</option>
+                        <option value="B04">B04 - Nota de crédito</option>
                         <option value="B14">B14 - Régimen especial</option>
                         <option value="B15" selected>B15 - Gubernamental</option>
                         <option value="E31">E31 - e-CF crédito fiscal</option>
@@ -248,6 +286,8 @@
                     <select name="tipo" required>
                         <option value="B01">B01 - Crédito fiscal</option>
                         <option value="B02">B02 - Consumo</option>
+                        <option value="B03">B03 - Nota de débito</option>
+                        <option value="B04">B04 - Nota de crédito</option>
                         <option value="B14">B14 - Régimen especial</option>
                         <option value="B15" selected>B15 - Gubernamental</option>
                         <option value="E31">E31 - e-CF crédito fiscal</option>
@@ -324,6 +364,8 @@
                                 <select name="tipo" form="editar-comprobante-{{ comprobante.id }}" required>
                                     <option value="B01" {% if comprobante.tipo == "B01" %}selected{% endif %}>B01 - Crédito fiscal</option>
                                     <option value="B02" {% if comprobante.tipo == "B02" %}selected{% endif %}>B02 - Consumo</option>
+                                    <option value="B03" {% if comprobante.tipo == "B03" %}selected{% endif %}>B03 - Nota de débito</option>
+                                    <option value="B04" {% if comprobante.tipo == "B04" %}selected{% endif %}>B04 - Nota de crédito</option>
                                     <option value="B14" {% if comprobante.tipo == "B14" %}selected{% endif %}>B14 - Régimen especial</option>
                                     <option value="B15" {% if comprobante.tipo == "B15" %}selected{% endif %}>B15 - Gubernamental</option>
                                     <option value="E31" {% if comprobante.tipo == "E31" %}selected{% endif %}>E31 - e-CF crédito fiscal</option>
@@ -381,8 +423,8 @@
 
     <section class="table-card">
         <div class="section-header">
-            <h3>Facturas generadas</h3>
-            <p>Histórico de facturación emitida, anulada o en borrador.</p>
+            <h3>Facturación histórica por conduces</h3>
+            <p>Documentos del modelo histórico de facturación. Sus identificadores no se utilizan para emitir notas O2C.</p>
         </div>
 
         <div class="table-responsive">

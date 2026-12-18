@@ -9,7 +9,7 @@ from django.http import HttpResponse, FileResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.db import transaction
-from django.db.models import Q, Sum, Count, F
+from django.db.models import Q, Sum, Count, F, Exists, OuterRef
 from django.db.models.functions import TruncMonth
 from django.contrib import messages
 from django.utils import timezone
@@ -118,6 +118,7 @@ from .utils import (
 
 logger_verificacion_email = logging.getLogger("conduces.verificacion_email")
 logger_menu_documento = logging.getLogger("conduces.menu_documento")
+TIPOS_NCF_NOTAS = ("B03", "B04", "E33", "E34")
 
 def convertir_fecha(fecha_str):
     if not fecha_str:
@@ -2158,13 +2159,44 @@ def generar_relacion_general_pdf(request):
 @login_required(login_url="login_usuario")
 @modulo_requerido("modulo_facturacion")
 def facturacion(request):
+    from comercial.models_o2c4 import CesionFactoring, FacturaVenta
+
     empresa = obtener_empresa(request)
 
     empresas = Empresa.objects.filter(id=empresa.id)
     productos = ProductoFacturacion.objects.filter(empresa=empresa).order_by("id")
     comprobantes = ComprobanteFiscal.objects.filter(empresa=empresa).order_by("ncf")
-    comprobantes_disponibles = ComprobanteFiscal.objects.filter(empresa=empresa, usado=False).order_by("ncf")
+    comprobantes_disponibles = ComprobanteFiscal.objects.filter(
+        empresa=empresa, usado=False
+    ).exclude(tipo__in=TIPOS_NCF_NOTAS).order_by("ncf")
     facturas = Factura.objects.select_related("empresa", "comprobante").filter(empresa=empresa).order_by("-fecha_factura", "-id")
+    puede_ver_facturas_o2c = any((
+        request.user.has_perm("comercial.view_facturaventa"),
+        request.user.has_perm("comercial.add_notacreditoventa"),
+        request.user.has_perm("comercial.add_notadebitoventa"),
+    ))
+    facturas_comerciales = []
+    if puede_ver_facturas_o2c:
+        facturas_comerciales = list(
+            FacturaVenta.objects.filter(empresa=empresa)
+            .select_related("cliente", "cuenta_cobrar")
+            .annotate(
+                tiene_factoring_activo=Exists(
+                    CesionFactoring.objects.filter(cuenta__factura=OuterRef("pk"))
+                    .exclude(estado__in=("RECHAZADA", "CANCELADA"))
+                )
+            )
+            .order_by("-fecha", "-id")[:50]
+        )
+    for factura_comercial in facturas_comerciales:
+        estado_admitido = factura_comercial.estado not in {
+            "BORRADOR", "ANULADA", "CEDIDA_FACTORING"
+        } and not factura_comercial.tiene_factoring_activo
+        cuenta = getattr(factura_comercial, "cuenta_cobrar", None)
+        factura_comercial.puede_nota_credito = bool(
+            estado_admitido and cuenta and cuenta.saldo > 0
+        )
+        factura_comercial.puede_nota_debito = estado_admitido
 
     total_facturado = facturas.exclude(estado="anulada").aggregate(total=Sum("total"))["total"] or 0
     total_itbis = facturas.exclude(estado="anulada").aggregate(total=Sum("itbis"))["total"] or 0
@@ -2176,6 +2208,8 @@ def facturacion(request):
         "comprobantes": comprobantes,
         "comprobantes_disponibles": comprobantes_disponibles,
         "facturas": facturas,
+        "facturas_comerciales": facturas_comerciales,
+        "puede_ver_facturas_o2c": puede_ver_facturas_o2c,
         "total_facturado": total_facturado,
         "total_itbis": total_itbis,
     })
@@ -2253,8 +2287,9 @@ def crear_comprobante_fiscal(request):
         tipo = request.POST.get("tipo", "B15").strip().upper()
         ncf = request.POST.get("ncf", "").strip().upper()
         fecha_validez = request.POST.get("fecha_validez")
+        tipos_validos = {valor for valor, _ in ComprobanteFiscal.TIPO_NCF}
 
-        if not ncf or not fecha_validez:
+        if tipo not in tipos_validos or not ncf or not fecha_validez:
             messages.error(request, "Debe completar el NCF/e-NCF y la fecha de validez.")
             return redirect("facturacion")
 
@@ -2273,6 +2308,9 @@ def crear_comprobante_fiscal(request):
         )
 
         if not creado:
+            if comprobante.usado:
+                messages.error(request, "No se puede modificar un comprobante ya utilizado.")
+                return redirect("facturacion")
             comprobante.tipo = tipo
             comprobante.fecha_validez = fecha_validez
             comprobante.save()
@@ -2294,6 +2332,11 @@ def crear_rango_ncf(request):
         desde = int(request.POST.get("desde"))
         hasta = int(request.POST.get("hasta"))
         fecha_validez = request.POST.get("fecha_validez")
+        tipos_validos = {valor for valor, _ in ComprobanteFiscal.TIPO_NCF}
+
+        if tipo not in tipos_validos:
+            messages.error(request, "El tipo de comprobante no es válido.")
+            return redirect("facturacion")
 
         if desde > hasta:
             messages.error(request, "El rango indicado no es válido.")
@@ -2355,6 +2398,16 @@ def generar_factura(request):
     fecha_inicio = datetime.strptime(fecha_inicio, "%Y-%m-%d").date()
     fecha_fin = datetime.strptime(fecha_fin, "%Y-%m-%d").date()
 
+    comprobantes_factura = ComprobanteFiscal.objects.filter(
+        empresa=empresa, usado=False
+    ).exclude(tipo__in=TIPOS_NCF_NOTAS)
+    comprobante = None
+    if comprobante_id:
+        comprobante = comprobantes_factura.filter(pk=comprobante_id).first()
+        if comprobante is None:
+            messages.error(request, "El comprobante seleccionado no puede utilizarse en una factura original.")
+            return redirect("facturacion")
+
     conduces = (
         Conduce.objects
         .filter(empresa=empresa, fecha__range=[fecha_inicio, fecha_fin])
@@ -2367,10 +2420,8 @@ def generar_factura(request):
         messages.error(request, "No existen conduces válidos para ese período.")
         return redirect("facturacion")
 
-    if comprobante_id:
-        comprobante = get_object_or_404(ComprobanteFiscal, id=comprobante_id, empresa=empresa, usado=False)
-    else:
-        comprobante = ComprobanteFiscal.objects.filter(empresa=empresa, usado=False).order_by("ncf").first()
+    if comprobante is None:
+        comprobante = comprobantes_factura.order_by("ncf").first()
 
     if not comprobante:
         messages.error(request, "No hay comprobantes disponibles.")
@@ -2482,7 +2533,9 @@ def editar_factura(request, factura_id):
         empresa=empresa
     )
 
-    comprobantes_disponibles = ComprobanteFiscal.objects.filter(empresa=empresa, usado=False).order_by("ncf")
+    comprobantes_disponibles = ComprobanteFiscal.objects.filter(
+        empresa=empresa, usado=False
+    ).exclude(tipo__in=TIPOS_NCF_NOTAS).order_by("ncf")
 
     if request.method == "POST":
         factura.bloques = int(request.POST.get("bloques", 1))
@@ -2490,13 +2543,15 @@ def editar_factura(request, factura_id):
 
         comprobante_id = request.POST.get("comprobante")
 
-        if comprobante_id:
-            nuevo = get_object_or_404(ComprobanteFiscal, id=comprobante_id, empresa=empresa)
+        if comprobante_id and str(factura.comprobante_id or "") != str(comprobante_id):
+            nuevo = get_object_or_404(
+                ComprobanteFiscal.objects.exclude(tipo__in=TIPOS_NCF_NOTAS),
+                id=comprobante_id, empresa=empresa, usado=False,
+            )
 
-            if factura.comprobante and factura.comprobante.id != nuevo.id:
-                factura.comprobante.usado = False
-                factura.comprobante.fecha_uso = None
-                factura.comprobante.save()
+            if factura.comprobante:
+                messages.error(request, "El NCF consumido de una factura no puede sustituirse ni liberarse.")
+                return redirect("editar_factura", factura_id=factura.pk)
 
             factura.comprobante = nuevo
             nuevo.usado = True
@@ -2800,31 +2855,42 @@ def pdf_factura(request, factura_id):
 
 @login_required(login_url="login_usuario")
 @modulo_requerido("modulo_facturacion")
+@require_POST
+@transaction.atomic
 def editar_comprobante(request, comprobante_id):
     empresa = obtener_empresa(request)
-    comprobante = get_object_or_404(ComprobanteFiscal, id=comprobante_id, empresa=empresa)
+    comprobante = get_object_or_404(
+        ComprobanteFiscal.objects.select_for_update(), id=comprobante_id, empresa=empresa
+    )
 
-    if request.method == "POST":
-        if comprobante.usado:
-            messages.error(request, "No se puede editar un comprobante ya utilizado.")
-            return redirect("facturacion")
-
-        comprobante.ncf = request.POST.get("ncf")
-        comprobante.tipo = request.POST.get("tipo")
-        comprobante.fecha_validez = request.POST.get("fecha_validez")
-        comprobante.save()
-
-        messages.success(request, "Comprobante actualizado correctamente.")
+    if comprobante.usado:
+        messages.error(request, "No se puede editar un comprobante ya utilizado.")
         return redirect("facturacion")
 
+    tipo = request.POST.get("tipo", "").strip().upper()
+    ncf = request.POST.get("ncf", "").strip().upper()
+    tipos_validos = {valor for valor, _ in ComprobanteFiscal.TIPO_NCF}
+    if tipo not in tipos_validos or not ncf or (tipo != "OTRO" and not ncf.startswith(tipo)):
+        messages.error(request, "El tipo y el NCF indicado no son válidos.")
+        return redirect("facturacion")
+    comprobante.ncf = ncf
+    comprobante.tipo = tipo
+    comprobante.fecha_validez = request.POST.get("fecha_validez")
+    comprobante.save()
+
+    messages.success(request, "Comprobante actualizado correctamente.")
     return redirect("facturacion")
 
 
 @login_required(login_url="login_usuario")
 @modulo_requerido("modulo_facturacion")
+@require_POST
+@transaction.atomic
 def eliminar_comprobante(request, comprobante_id):
     empresa = obtener_empresa(request)
-    comprobante = get_object_or_404(ComprobanteFiscal, id=comprobante_id, empresa=empresa)
+    comprobante = get_object_or_404(
+        ComprobanteFiscal.objects.select_for_update(), id=comprobante_id, empresa=empresa
+    )
 
     if comprobante.usado:
         messages.error(request, "No se puede eliminar un comprobante ya utilizado.")
