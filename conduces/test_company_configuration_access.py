@@ -116,7 +116,8 @@ class CompanyConfigurationAccessTests(TestCase):
     def test_admin_empresa_ve_administracion_sin_permiso_tecnico(self):
         html = self.render_shell(self.normal)
         self.assertIn("<summary>Administración</summary>", html)
-        self.assertIn("Empresa y usuarios", html)
+        self.assertIn("<span>Empresa</span>", html)
+        self.assertIn("Usuarios y Roles", html)
         self.assertIn("Suscripción y módulos", html)
         self.assertNotIn("Motor transaccional y auditoría", html)
         self.assertNotIn("<span>Numeraciones</span>", html)
@@ -153,7 +154,7 @@ class CompanyConfigurationAccessTests(TestCase):
 
     def test_listado_de_usuarios_se_limita_al_tenant_efectivo(self):
         self.client.force_login(self.normal)
-        response = self.client.get(reverse("mi_empresa"))
+        response = self.client.get(reverse("usuarios_roles_empresa"))
         self.assertContains(response, self.operativo.email)
         self.assertContains(response, self.consulta.email)
         self.assertNotContains(response, self.otro_admin.email)
@@ -196,7 +197,7 @@ class CompanyConfigurationAccessTests(TestCase):
         html = self.render_shell(tecnico)
         self.assertIn("<summary>Administración</summary>", html)
         self.assertIn("Motor transaccional y auditoría", html)
-        self.assertNotIn("Empresa y usuarios", html)
+        self.assertNotIn("Usuarios y Roles", html)
         self.assertNotIn("Suscripción y módulos", html)
 
     def test_admin_sin_permisos_tecnicos_no_accede_motor_ni_numeraciones(self):

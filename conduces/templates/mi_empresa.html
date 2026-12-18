@@ -360,87 +360,12 @@
     {% if puede_administrar_empresa %}
     <section class="card">
         <div class="section-header">
-            <h3>Crear usuario de la empresa</h3>
-            <p>Permite que otras personas accedan a la plataforma según su rol.</p>
+            <h3>Usuarios y Roles</h3>
+            <p>Crea usuarios, asigna múltiples roles y consulta sus permisos efectivos desde una única pantalla.</p>
         </div>
-
-        <form method="post" action="{% url 'crear_usuario_empresa' %}">
-            {% csrf_token %}
-
-            <div class="form-grid">
-                <div>
-                    <label>Nombre</label>
-                    <input type="text" name="nombre" required>
-                </div>
-
-                <div>
-                    <label>Apellido</label>
-                    <input type="text" name="apellido">
-                </div>
-
-                <div>
-                    <label>Correo</label>
-                    <input type="email" name="correo" required>
-                </div>
-
-                <div>
-                    <label>Contraseña temporal</label>
-                    <input type="password" name="password" required>
-                </div>
-
-                <div>
-                    <label>Rol</label>
-                    <select name="rol" required>
-                        <option value="admin_empresa">Administrador de empresa</option>
-                        <option value="facturacion">Facturación</option>
-                        <option value="operaciones">Operaciones</option>
-                        <option value="chofer">Chofer</option>
-                        <option value="consulta">Consulta</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="form-actions">
-                <button type="submit" class="btn">Crear usuario</button>
-            </div>
-        </form>
+        <a class="btn" href="{% url 'usuarios_roles_empresa' %}">Administrar usuarios y roles</a>
     </section>
     {% endif %}
-
-    <section class="table-card">
-        <div class="section-header">
-            <h3>Usuarios registrados</h3>
-            <p>Usuarios asociados a esta empresa.</p>
-        </div>
-
-        <div class="table-responsive">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Nombre</th>
-                        <th>Correo</th>
-                        <th>Rol</th>
-                        <th>Activo</th>
-                    </tr>
-                </thead>
-
-                <tbody>
-                    {% for item in usuarios %}
-                    <tr>
-                        <td>{{ item.user.first_name }} {{ item.user.last_name }}</td>
-                        <td>{{ item.user.email }}</td>
-                        <td>{{ item.get_rol_display }}</td>
-                        <td>{% if item.activo %}Sí{% else %}No{% endif %}</td>
-                    </tr>
-                    {% empty %}
-                    <tr>
-                        <td colspan="4">No hay usuarios registrados.</td>
-                    </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </section>
 
 </div>
 

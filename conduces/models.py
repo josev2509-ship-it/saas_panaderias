@@ -737,6 +737,39 @@ class PerfilUsuario(models.Model):
         return f"{self.user.email} - {self.rol}"
 
 
+class AsignacionRolEmpresa(models.Model):
+    """Rol funcional asignado a un perfil dentro de un tenant concreto."""
+
+    empresa = models.ForeignKey(
+        EmpresaSaaS, on_delete=models.CASCADE, related_name="asignaciones_roles"
+    )
+    perfil = models.ForeignKey(
+        PerfilUsuario, on_delete=models.CASCADE, related_name="asignaciones_roles"
+    )
+    codigo_rol = models.CharField(max_length=60)
+    asignado_por = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="roles_empresariales_asignados",
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("codigo_rol", "id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("empresa", "perfil", "codigo_rol"),
+                name="rol_empresa_perfil_codigo_uniq",
+            )
+        ]
+
+    def clean(self):
+        if self.perfil_id and self.empresa_id and self.perfil.empresa_id != self.empresa_id:
+            raise ValidationError("El perfil y el rol deben pertenecer a la misma empresa.")
+
+    def __str__(self):
+        return f"{self.perfil.user.email} · {self.codigo_rol}"
+
+
 class CodigoValidacion(models.Model):
     TIPOS = (
         ("correo", "Validación de correo"),

@@ -171,6 +171,9 @@ urlpatterns = [
     # ================= CONFIGURACIÓN EMPRESA =================
     path('mi-empresa/', obtener_vista('mi_empresa'), name='mi_empresa'),
     path('mi-empresa/usuarios/crear/', obtener_vista('crear_usuario_empresa'), name='crear_usuario_empresa'),
+    path('mi-empresa/usuarios/', obtener_vista('usuarios_roles_empresa'), name='usuarios_roles_empresa'),
+    path('mi-empresa/usuarios/<int:perfil_id>/editar/', obtener_vista('editar_usuario_roles_empresa'), name='editar_usuario_roles_empresa'),
+    path('mi-empresa/usuarios/<int:perfil_id>/estado/', obtener_vista('cambiar_estado_usuario_empresa'), name='cambiar_estado_usuario_empresa'),
 
     # ================= CARTAS ADMINISTRATIVAS =================
     path('cartas/', obtener_vista('cartas_administrativas'), name='cartas_administrativas'),

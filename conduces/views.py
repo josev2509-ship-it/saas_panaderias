@@ -54,6 +54,7 @@ from django.core.files.base import ContentFile
 from django.core.paginator import Paginator
 from django.views.decorators.http import require_POST
 from auditoria.services import registrar_evento
+from auditoria.models import EventoAuditoria
 from core.transactional_email import (
     safe_delivery_error,
     send_transactional_email,
@@ -78,6 +79,7 @@ from .models import (
     EmpresaSaaS,
     Suscripcion,
     PerfilUsuario,
+    AsignacionRolEmpresa,
     CodigoValidacion,
     DiaNoDocencia,
     CalendarioEscolar,
@@ -91,6 +93,7 @@ from .models import (
     AnalisisDocumentoCalendario,
     TotalMensualCalendario,
 )
+from .roles_empresa import ROLES_EMPRESA, asignar_roles, roles_disponibles
 from .calendar_document_service import analizar_documento_calendario
 from .menu_planning import (
     activar_calendario,
@@ -3337,6 +3340,8 @@ def mi_empresa(request):
 
 
 @login_required(login_url="login_usuario")
+@require_POST
+@transaction.atomic
 def crear_usuario_empresa(request):
     empresa = obtener_empresa(request)
     perfil_actual = PerfilUsuario.objects.filter(user=request.user, activo=True).first()
@@ -3349,19 +3354,15 @@ def crear_usuario_empresa(request):
         apellido = request.POST.get("apellido", "").strip()
         correo = request.POST.get("correo", "").strip().lower()
         password = request.POST.get("password", "").strip()
-        rol = request.POST.get("rol", "consulta").strip()
-
-        roles_validos = {valor for valor, _etiqueta in PerfilUsuario.ROLES}
-        if rol not in roles_validos:
-            raise PermissionDenied
+        codigos_roles = request.POST.getlist("roles")
 
         if not nombre or not correo or not password:
             messages.error(request, "Debe completar nombre, correo y contraseña.")
-            return redirect("mi_empresa")
+            return redirect("usuarios_roles_empresa")
 
         if User.objects.filter(username=correo).exists() or User.objects.filter(email=correo).exists():
             messages.error(request, "Ya existe un usuario con ese correo.")
-            return redirect("mi_empresa")
+            return redirect("usuarios_roles_empresa")
 
         user = User.objects.create(
             username=correo,
@@ -3372,18 +3373,91 @@ def crear_usuario_empresa(request):
             is_active=True
         )
 
-        PerfilUsuario.objects.create(
+        nuevo_perfil = PerfilUsuario.objects.create(
             user=user,
             empresa=perfil_actual.empresa,
-            rol=rol,
+            rol="consulta",
             correo_validado=True,
             activo=True
         )
+        asignar_roles(actor=request.user, perfil=nuevo_perfil, codigos=codigos_roles, request=request)
 
         messages.success(request, "Usuario creado correctamente.")
-        return redirect("mi_empresa")
+        return redirect("usuarios_roles_empresa")
 
-    return redirect("mi_empresa")
+    return redirect("usuarios_roles_empresa")
+
+
+@login_required(login_url="login_usuario")
+def usuarios_roles_empresa(request):
+    empresa = obtener_empresa(request)
+    perfil_actual = PerfilUsuario.objects.filter(user=request.user, activo=True).select_related("empresa").first()
+    if not perfil_actual or not es_admin_empresa(request.user, empresa):
+        raise PermissionDenied
+    usuarios = PerfilUsuario.objects.filter(empresa=perfil_actual.empresa).select_related("user").prefetch_related("asignaciones_roles")
+    roles = roles_disponibles(perfil_actual.empresa)
+    nombres = {r.codigo: r.nombre for r in ROLES_EMPRESA}
+    filas = []
+    for perfil in usuarios:
+        codigos = list(perfil.asignaciones_roles.values_list("codigo_rol", flat=True))
+        if perfil.rol == "admin_empresa" and "administracion_empresa" not in codigos:
+            codigos.append("administracion_empresa")
+        filas.append({"perfil": perfil, "roles": [nombres[c] for c in codigos if c in nombres]})
+    return render(request, "usuarios_roles_empresa.html", {"empresa": empresa, "filas": filas, "roles": roles})
+
+
+@login_required(login_url="login_usuario")
+def editar_usuario_roles_empresa(request, perfil_id):
+    empresa = obtener_empresa(request)
+    actor = PerfilUsuario.objects.filter(user=request.user, activo=True).select_related("empresa").first()
+    if not actor or not es_admin_empresa(request.user, empresa):
+        raise PermissionDenied
+    perfil = get_object_or_404(PerfilUsuario.objects.select_related("user", "empresa"), pk=perfil_id, empresa=actor.empresa)
+    roles = roles_disponibles(actor.empresa)
+    if request.method == "POST":
+        anteriores = {"nombre": perfil.user.first_name, "apellido": perfil.user.last_name}
+        perfil.user.first_name = request.POST.get("nombre", "").strip()
+        perfil.user.last_name = request.POST.get("apellido", "").strip()
+        perfil.user.save(update_fields=("first_name", "last_name"))
+        asignar_roles(actor=request.user, perfil=perfil, codigos=request.POST.getlist("roles"), request=request)
+        registrar_evento(empresa=empresa, usuario=request.user, accion="EDITAR", modulo="administracion", descripcion=f"Usuario empresarial {perfil.user_id} editado", objeto=perfil, request=request, datos_anteriores=anteriores, datos_nuevos={"nombre": perfil.user.first_name, "apellido": perfil.user.last_name})
+        messages.success(request, "Usuario y roles actualizados correctamente.")
+        return redirect("usuarios_roles_empresa")
+    seleccionados = set(perfil.asignaciones_roles.values_list("codigo_rol", flat=True))
+    if perfil.rol == "admin_empresa":
+        seleccionados.add("administracion_empresa")
+    historial = EventoAuditoria.objects.filter(
+        empresa=empresa, modulo="administracion", object_id=perfil.pk
+    ).select_related("usuario").order_by("-fecha")[:20]
+    return render(request, "usuario_roles_form.html", {"perfil_objetivo": perfil, "roles": roles, "seleccionados": seleccionados, "permisos_efectivos": sorted(perfil.user.get_all_permissions()), "historial": historial})
+
+
+@login_required(login_url="login_usuario")
+@require_POST
+@transaction.atomic
+def cambiar_estado_usuario_empresa(request, perfil_id):
+    empresa = obtener_empresa(request)
+    actor = PerfilUsuario.objects.filter(user=request.user, activo=True).select_related("empresa").first()
+    if not actor or not es_admin_empresa(request.user, empresa):
+        raise PermissionDenied
+    list(PerfilUsuario.objects.select_for_update().filter(empresa=actor.empresa).values_list("pk", flat=True))
+    perfil = get_object_or_404(PerfilUsuario.objects.select_for_update().select_related("user"), pk=perfil_id, empresa=actor.empresa)
+    if perfil.pk == actor.pk and perfil.activo:
+        messages.error(request, "No puede desactivar su propio acceso administrativo.")
+        return redirect("usuarios_roles_empresa")
+    if perfil.activo and (perfil.rol == "admin_empresa" or perfil.asignaciones_roles.filter(codigo_rol="administracion_empresa").exists()):
+        otros = PerfilUsuario.objects.filter(empresa=actor.empresa, activo=True, rol="admin_empresa").exclude(pk=perfil.pk).exists() or AsignacionRolEmpresa.objects.filter(empresa=actor.empresa, perfil__activo=True, codigo_rol="administracion_empresa").exclude(perfil=perfil).exists()
+        if not otros:
+            messages.error(request, "No puede desactivar el último administrador empresarial.")
+            return redirect("usuarios_roles_empresa")
+    anterior = perfil.activo
+    perfil.activo = not perfil.activo
+    perfil.user.is_active = perfil.activo
+    perfil.save(update_fields=("activo",))
+    perfil.user.save(update_fields=("is_active",))
+    registrar_evento(empresa=empresa, usuario=request.user, accion="CAMBIAR_ESTADO", modulo="administracion", descripcion=f"Estado actualizado para usuario {perfil.user_id}", objeto=perfil, request=request, datos_anteriores={"activo": anterior}, datos_nuevos={"activo": perfil.activo})
+    messages.success(request, "Estado del usuario actualizado.")
+    return redirect("usuarios_roles_empresa")
 @login_required(login_url="login_usuario")
 def cartas_administrativas(request):
     empresa = obtener_empresa(request)

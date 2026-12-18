@@ -66,7 +66,11 @@ def obtener_perfil_saas_usuario(user):
     if not getattr(user, "is_authenticated", False):
         return None
 
-    return (
+    cache_attr = "_sastre_perfil_saas_cache"
+    if hasattr(user, cache_attr):
+        return getattr(user, cache_attr)
+
+    perfil = (
         PerfilUsuario.objects
         .select_related("empresa", "empresa__empresa_operativa")
         .filter(
@@ -75,6 +79,8 @@ def obtener_perfil_saas_usuario(user):
         )
         .first()
     )
+    setattr(user, cache_attr, perfil)
+    return perfil
 
 
 def obtener_empresa_saas_usuario(user):
@@ -90,11 +96,16 @@ def obtener_empresa_saas_usuario(user):
 def es_admin_empresa(user, empresa_operativa=None):
     """Valida el rol empresarial dentro del tenant efectivo del usuario."""
     perfil = obtener_perfil_saas_usuario(user)
-    if perfil is None or perfil.rol != "admin_empresa":
+    if perfil is None or not perfil.empresa.activa:
+        return False
+    es_admin = perfil.rol == "admin_empresa" or perfil.asignaciones_roles.filter(
+        codigo_rol="administracion_empresa"
+    ).exists()
+    if not es_admin:
         return False
 
     empresa_perfil = empresa_operativa_desde_saas(perfil.empresa)
-    if empresa_perfil is None:
+    if empresa_perfil is None or not empresa_perfil.activa:
         return False
 
     if empresa_operativa is not None and empresa_perfil.pk != empresa_operativa.pk:
@@ -118,6 +129,10 @@ def empresa_operativa_desde_saas(empresa_saas):
     if explicita is not None:
         return explicita
 
+    cache_attr = "_sastre_empresa_operativa_fallback_cache"
+    if hasattr(empresa_saas, cache_attr):
+        return getattr(empresa_saas, cache_attr)
+
     perfiles = (
         PerfilUsuario.objects
         .filter(
@@ -134,7 +149,9 @@ def empresa_operativa_desde_saas(empresa_saas):
         usuario_id__in=perfiles.values_list("user_id", flat=True)
     ).distinct()
     ids = list(candidatas.values_list("pk", flat=True)[:2])
-    return candidatas.filter(pk=ids[0]).first() if len(ids) == 1 else None
+    resuelta = candidatas.filter(pk=ids[0]).first() if len(ids) == 1 else None
+    setattr(empresa_saas, cache_attr, resuelta)
+    return resuelta
 
 
 def empresa_operativa_usuario(user):
@@ -147,16 +164,33 @@ def empresa_operativa_usuario(user):
     if not getattr(user, "is_authenticated", False):
         return None
 
+    cache_attr = "_sastre_empresa_operativa_usuario_cache"
+    if hasattr(user, cache_attr):
+        return getattr(user, cache_attr)
+
     empresa_saas = obtener_empresa_saas_usuario(user)
     vinculada = empresa_operativa_desde_saas(empresa_saas)
+    # Cuando no existe vínculo explícito, empresa_operativa_desde_saas ya
+    # valida que todos los perfiles del tenant resuelvan una única empresa.
+    # Reconsultar Empresa.usuario aquí duplicaría la resolución y no añade
+    # una comprobación de seguridad adicional.
+    if empresa_saas is not None and empresa_saas.empresa_operativa_id is None:
+        setattr(user, cache_attr, vinculada)
+        return vinculada
     directa = Empresa.objects.filter(usuario=user).first()
-    if vinculada and directa and vinculada.pk != directa.pk:
+    directa_id = directa.pk if directa else None
+    if vinculada and directa_id and vinculada.pk != directa_id:
         logger.error(
             "TENANT_CONTRADICTORIO user_id=%s empresa_saas_id=%s vinculada_id=%s directa_id=%s",
-            user.pk, getattr(empresa_saas, "pk", None), vinculada.pk, directa.pk,
+            user.pk, getattr(empresa_saas, "pk", None), vinculada.pk, directa_id,
         )
+        setattr(user, cache_attr, None)
         return None
-    return vinculada or directa
+    if vinculada:
+        setattr(user, cache_attr, vinculada)
+        return vinculada
+    setattr(user, cache_attr, directa)
+    return directa
 
 
 def contexto_soporte_activo(request):
