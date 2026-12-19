@@ -35,6 +35,16 @@ def factura_financiera(request,pk):
     return render(request,"comercial/o2c_full/factura_financiera.html",{"empresa":e,"factura":factura,"resumen":resumen,"historial_financiero":historial,"cesion":cesion,"puede_cobrar":request.user.has_perm("comercial.registrar_cobro"),"puede_nc":request.user.has_perm("comercial.add_notacreditoventa"),"puede_nd":request.user.has_perm("comercial.add_notadebitoventa"),"puede_factoring":request.user.has_perm("comercial.gestionar_factoring_o2c")})
 @require_POST
 @login_required
+def factura_cobrar(request,pk):
+    c=_c(request)
+    if not request.user.has_perm("comercial.registrar_cobro"):raise PermissionDenied
+    cuenta=get_object_or_404(CuentaPorCobrar,empresa=c.empresa,factura_id=pk)
+    monto=Decimal(request.POST["monto"])
+    recibo=registrar_cobro(context=c,cliente=cuenta.cliente,moneda=cuenta.moneda,monto=monto,metodo=request.POST.get("metodo","TRANSFERENCIA"),referencia=request.POST.get("referencia",""))
+    aplicar_cobro(context=c,recibo_id=recibo.pk,cuenta_id=cuenta.pk,monto=monto)
+    return redirect("comercial:factura_financiera",pk=pk)
+@require_POST
+@login_required
 def pedido_reservar(request,pk):
     c=_c(request);r=crear_reserva_desde_pedido(context=c,pedido_id=pk);reservar_inventario(context=c,reserva_id=r.pk);return redirect("comercial:o2c_full_lista",tipo="reservas")
 @require_POST
