@@ -22,7 +22,7 @@ def _field_for_user(request, name):
         raise Http404
 
     from activos.models import DocumentoActivo
-    from comercial.models import ProductoComercial
+    from comercial.models import NotaCreditoVenta, NotaDebitoVenta, ProductoComercial
     from comercial.models_o2c4 import EvidenciaEntrega
     from conduces.models import Empresa, Factura
     from documentos.models import Documento
@@ -39,6 +39,8 @@ def _field_for_user(request, name):
         (Factura, "xml_ecf", {"empresa": empresa}, "conduces.view_factura"),
         (Factura, "pdf_ecf_externo", {"empresa": empresa}, "conduces.view_factura"),
         (ProductoComercial, "imagen", {"empresa": empresa}, "comercial.view_productocomercial"),
+        (NotaCreditoVenta, "pdf_original", {"empresa": empresa}, "comercial.view_notacreditoventa"),
+        (NotaDebitoVenta, "pdf_original", {"empresa": empresa}, "comercial.view_notadebitoventa"),
         (EvidenciaEntrega, "archivo", {"entrega__empresa": empresa}, "comercial.view_evidenciaentrega"),
         (DocumentoActivo, "archivo", {"empresa": empresa}, "activos.view_documentoactivo"),
     ]
