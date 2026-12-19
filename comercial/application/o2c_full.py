@@ -220,6 +220,7 @@ def _calcular_lineas_nota(factura, lineas):
 def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lineas=None,monto=None,ncf=""):
     if tipo not in {"CREDITO","DEBITO"} or modalidad not in {"COMERCIAL","GUBERNAMENTAL"}:raise ValidationError("Tipo o modalidad de nota inválido.")
     if not motivo or not motivo.strip():raise ValidationError("El motivo es obligatorio.")
+    FacturaVenta.objects.only("pk").get(pk=factura_id,empresa=context.empresa)
     c=CuentaPorCobrar.objects.select_for_update().get(factura_id=factura_id,empresa=context.empresa)
     f=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa)
     if f.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite notas.")
