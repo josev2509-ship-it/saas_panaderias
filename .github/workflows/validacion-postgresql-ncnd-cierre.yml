@@ -1,0 +1,58 @@
+name: Cierre PostgreSQL NC ND
+
+on:
+  push:
+    branches:
+      - ci/validacion-postgresql-ncnd-cierre
+
+permissions:
+  contents: read
+
+jobs:
+  validar-postgresql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: sastre_ci
+          POSTGRES_USER: sastre_ci
+          POSTGRES_PASSWORD: sastre_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sastre_ci -d sastre_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://sastre_ci:sastre_ci_password@127.0.0.1:5432/sastre_ci
+      DEBUG: "1"
+      SECRET_KEY: django-insecure-github-actions-only
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Instalar dependencias
+        run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
+      - name: Verificar Django y PostgreSQL real
+        run: |
+          python manage.py check
+          python manage.py shell -c "from django.db import connection; print('DATABASE_VENDOR=' + connection.vendor); assert connection.vendor == 'postgresql'"
+      - name: Aplicar migraciones desde cero
+        run: python manage.py migrate --noinput
+      - name: Verificar migraciones 0049 y 0016
+        run: |
+          python manage.py shell -c "from django.db import connection; from django.db.migrations.recorder import MigrationRecorder; q=MigrationRecorder(connection).migration_qs; assert q.filter(app='conduces',name='0049_roles_empresariales').exists(); assert q.filter(app='comercial',name='0016_notacreditoventa_pdf_generado_en_and_more').exists(); print('MIGRATIONS=OK')"
+          python manage.py makemigrations --check --dry-run
+      - name: Concurrencia NC ND PostgreSQL
+        run: python manage.py test comercial.tests_notes_postgresql.NotesPostgreSQLConcurrencyTest --verbosity 2
+      - name: Focal NC ND integracion almacenamiento y seguridad
+        run: python manage.py test comercial.tests_sales_notes conduces.test_facturacion_notas_integration --verbosity 2
+      - name: Regresion comercial completa
+        run: python manage.py test comercial --verbosity 1
