@@ -12,9 +12,13 @@ from . import note_views
 app_name = "comercial"
 
 urlpatterns = [
+    path("o2c/finanzas/notas/", note_views.notas_historial, name="notas_historial"),
     path("o2c/finanzas/notas/<str:tipo>/", note_views.notas_lista, name="notas_lista"),
     path("o2c/finanzas/notas/<str:tipo>/<int:pk>/", note_views.nota_detalle, name="nota_detalle"),
     path("o2c/finanzas/notas/<str:tipo>/<int:pk>/pdf/", note_views.nota_pdf, name="nota_pdf"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/pdf/descargar/", note_views.nota_pdf, {"descargar": True}, name="nota_pdf_descargar"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/previsualizar/", note_views.nota_pdf_previsualizar, name="nota_pdf_previsualizar"),
+    path("o2c/finanzas/notas/<str:tipo>/<int:pk>/editar/", note_views.nota_editar, name="nota_editar"),
     path("o2c/finanzas/notas/<str:tipo>/<int:pk>/anulacion/solicitar/", note_views.nota_anulacion_solicitar, name="nota_anulacion_solicitar"),
     path("o2c/finanzas/notas/anulaciones/<int:pk>/<str:accion>/", note_views.nota_anulacion_accion, name="nota_anulacion_accion"),
     path("o2c/finanzas/facturas/<int:pk>/notas/nueva/", note_views.nota_crear, name="nota_crear"),

@@ -53,8 +53,7 @@
             <h3>Notas sobre facturas comerciales (O2C)</h3>
             <p>Estas facturas pertenecen al ciclo comercial O2C. Son distintas del histórico de facturación por conduces mostrado al final de esta pantalla.</p>
             <div class="row-actions">
-                {% if perms.comercial.view_notacreditoventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:notas_lista' 'credito' %}">Consultar notas de crédito</a>{% endif %}
-                {% if perms.comercial.view_notadebitoventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:notas_lista' 'debito' %}">Consultar notas de débito</a>{% endif %}
+                {% if perms.comercial.view_notacreditoventa or perms.comercial.view_notadebitoventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:notas_historial' %}">Notas de Crédito y Débito</a>{% endif %}
                 {% if perms.comercial.view_facturaventa %}<a class="btn btn-small btn-light" href="{% url 'comercial:o2c_full_lista' 'facturas' %}">Ver todas las facturas O2C</a>{% endif %}
             </div>
         </div>

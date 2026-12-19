@@ -18,11 +18,11 @@
   </label>
   <label>Modalidad
     <select name="modalidad" required>
-      <option value="COMERCIAL">Comercial</option>
-      <option value="GUBERNAMENTAL">Gubernamental / institución pública</option>
+      <option value="COMERCIAL" {% if not nota or nota.modalidad == 'COMERCIAL' %}selected{% endif %}>Comercial</option>
+      <option value="GUBERNAMENTAL" {% if nota.modalidad == 'GUBERNAMENTAL' %}selected{% endif %}>Gubernamental / institución pública</option>
     </select>
   </label>
-  <label>Motivo<textarea name="motivo" required minlength="3"></textarea></label>
+  <label>Motivo<textarea name="motivo" required minlength="3">{{ nota.motivo|default:"" }}</textarea></label>
   <section class="ds-card" aria-label="Datos fiscales de la factura original">
     <h2>Datos precargados de la factura original</h2>
     <div class="form-grid">
@@ -43,9 +43,9 @@
       <tbody>
         {% for d in factura.detalles.all %}
           <tr>
-            <td><input type="checkbox" name="seleccionar_{{ d.pk }}"></td>
+            <td><input type="checkbox" name="seleccionar_{{ d.pk }}" {% if d.cantidad_borrador %}checked{% endif %}></td>
             <td>{{ d.descripcion }}</td><td>{{ d.cantidad }}</td>
-            <td><input type="number" name="cantidad_{{ d.pk }}" min="0.0001" max="{{ d.cantidad }}" step="0.0001" value="{{ d.cantidad }}"></td>
+            <td><input type="number" name="cantidad_{{ d.pk }}" min="0.0001" max="{{ d.cantidad }}" step="0.0001" value="{{ d.cantidad_borrador|default:d.cantidad }}"></td>
             <td>{{ d.precio|floatformat:4 }}</td><td>{{ d.impuesto|floatformat:2 }}</td><td>{{ d.total|floatformat:2 }}</td>
           </tr>
         {% empty %}
@@ -56,7 +56,7 @@
   </div>
   <div class="ds-actions">
     <a class="ds-btn ds-btn--secondary" href="{% url 'comercial:o2c_full_lista' 'facturas' %}">Cancelar</a>
-    <button class="ds-btn" type="submit">Emitir nota</button>
+    <button class="ds-btn" type="submit">{% if es_electronica %}Guardar borrador electrónico{% else %}Emitir nota{% endif %}</button>
   </div>
 </form>
 {% endblock %}

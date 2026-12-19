@@ -97,8 +97,20 @@ class VersionFacturaVenta(models.Model):
 
 class NotaVentaBase(O2CBase):
     MODALIDADES=[("COMERCIAL","Comercial"),("GUBERNAMENTAL","Gubernamental")]
-    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);fecha=models.DateField(default=timezone.localdate);modalidad=models.CharField(max_length=20,choices=MODALIDADES,default="COMERCIAL");motivo=models.TextField();comprobante=models.OneToOneField("conduces.ComprobanteFiscal",on_delete=models.PROTECT,null=True,blank=True,related_name="+");ncf=models.CharField(max_length=30,blank=True);ncf_modificado=models.CharField(max_length=30,blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);total=models.DecimalField(max_digits=18,decimal_places=2,default=0)
+    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);fecha=models.DateField(default=timezone.localdate);modalidad=models.CharField(max_length=20,choices=MODALIDADES,default="COMERCIAL");motivo=models.TextField();comprobante=models.OneToOneField("conduces.ComprobanteFiscal",on_delete=models.PROTECT,null=True,blank=True,related_name="+");ncf=models.CharField(max_length=30,blank=True);ncf_modificado=models.CharField(max_length=30,blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);total=models.DecimalField(max_digits=18,decimal_places=2,default=0);pdf_original=models.FileField(upload_to="comercial/notas/",blank=True);pdf_hash=models.CharField(max_length=64,blank=True);pdf_generado_en=models.DateTimeField(null=True,blank=True);pdf_plantilla_version=models.CharField(max_length=30,blank=True)
     class Meta:abstract=True
+    def save(self,*args,**kwargs):
+        if self.pk:
+            anterior=self.__class__.objects.filter(pk=self.pk).values("pdf_original","pdf_hash","pdf_generado_en","pdf_plantilla_version").first()
+            if anterior and anterior["pdf_original"]:
+                actual=(self.pdf_original.name,self.pdf_hash,self.pdf_generado_en,self.pdf_plantilla_version)
+                previo=(anterior["pdf_original"],anterior["pdf_hash"],anterior["pdf_generado_en"],anterior["pdf_plantilla_version"])
+                if actual!=previo:raise ValidationError("El PDF original emitido es inmutable.")
+        return super().save(*args,**kwargs)
+    def delete(self,*args,**kwargs):
+        if self.estado!="BORRADOR" or self.ncf:
+            raise ValidationError("Las notas emitidas no se eliminan físicamente.")
+        return super().delete(*args,**kwargs)
 class NotaCreditoVenta(NotaVentaBase):
     class Meta:constraints=[models.UniqueConstraint(fields=["empresa","numero"],name="o2c_nc_emp_num_uniq"),models.UniqueConstraint(fields=["empresa","ncf"],condition=~Q(ncf=""),name="o2c_nc_emp_ncf_uniq"),models.UniqueConstraint(fields=["empresa","clave_idempotencia"],condition=~Q(clave_idempotencia=""),name="o2c_nc_emp_idem_uniq")]
 class DetalleNotaCreditoVenta(models.Model):
