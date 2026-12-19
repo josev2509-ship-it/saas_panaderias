@@ -1,0 +1,71 @@
+import re
+from dataclasses import dataclass
+from datetime import timedelta
+from decimal import Decimal
+
+from django.db import transaction
+
+from auditoria.services import registrar_evento
+from catalogos.models import MonedaEmpresa
+from comercial.models import Cliente, CuentaPorCobrar, MovimientoCxC
+from conduces.models import Factura
+
+
+def _rnc(valor):return re.sub(r"\D", "", valor or "")
+
+
+def factura_historica_fiscalmente_emitida(factura):
+    if factura.estado != "emitida":return False
+    if not factura.es_electronica:return bool(factura.comprobante_id)
+    return bool(factura.encf and factura.codigo_seguridad and factura.fecha_firma_digital and factura.url_qr and factura.xml_ecf and (factura.estado_dgii or "").lower() in {"aceptado","aprobado","emitido"})
+
+
+def resolver_cliente_historico(factura):
+    rnc=_rnc(factura.cliente_rnc)
+    if not rnc:return None,"Cliente sin RNC verificable."
+    candidatos=[c for c in Cliente.objects.filter(empresa=factura.empresa) if _rnc(c.rnc_cedula)==rnc]
+    if len(candidatos)==1:return candidatos[0],""
+    return None,("Cliente no encontrado por RNC." if not candidatos else "RNC asociado a varios clientes; requiere resolución manual.")
+
+
+@transaction.atomic
+def crear_cxc_factura_historica(*,factura_id,usuario=None,request=None):
+    factura=Factura.objects.select_for_update().select_related("empresa","comprobante").get(pk=factura_id)
+    existente=CuentaPorCobrar.objects.filter(factura_historica=factura).first()
+    if existente:return existente,False
+    if not factura_historica_fiscalmente_emitida(factura):return None,False
+    cliente,observacion=resolver_cliente_historico(factura)
+    moneda=MonedaEmpresa.objects.filter(empresa=factura.empresa,es_base=True).first()
+    if not moneda:observacion=(observacion+" " if observacion else "")+"Empresa sin moneda base configurada."
+    vencimiento=factura.fecha_factura+timedelta(days=getattr(cliente,"dias_credito",0) or 30)
+    cuenta=CuentaPorCobrar.objects.create(empresa=factura.empresa,factura_historica=factura,cliente=cliente,cliente_nombre=factura.cliente_nombre,cliente_rnc=factura.cliente_rnc,moneda=moneda,fecha_emision=factura.fecha_factura,fecha_vencimiento=vencimiento,monto_original=factura.total,saldo=factura.total,estado="PENDIENTE",requiere_revision=bool(observacion),observacion_revision=observacion,creado_por=usuario)
+    MovimientoCxC.objects.create(cuenta=cuenta,tipo="CARGO",monto=factura.total,saldo_anterior=Decimal("0"),saldo_posterior=factura.total,referencia=cuenta.numero_documento)
+    registrar_evento(empresa=factura.empresa,usuario=usuario,accion="CREAR",modulo="comercial",descripcion=f"CxC creada para factura histórica {factura.pk}",objeto=cuenta,request=request,datos_nuevos={"origen":"TRADICIONAL","factura_id":factura.pk,"saldo":str(cuenta.saldo),"requiere_revision":cuenta.requiere_revision})
+    return cuenta,True
+
+
+@dataclass(frozen=True)
+class DiagnosticoConciliacion:
+    factura_id:int
+    ncf:str
+    total:Decimal
+    saldo_propuesto:Decimal|None
+    estado:str
+    motivo:str
+
+
+def simular_conciliacion_facturas_historicas(*,empresa):
+    from contabilidad.models import CuentaPorCobrar as CuentaLegada
+    resultados=[]
+    for factura in Factura.objects.filter(empresa=empresa,estado="emitida").select_related("comprobante"):
+        ncf=factura.comprobante.ncf if factura.comprobante_id else ""
+        if CuentaPorCobrar.objects.filter(factura_historica=factura).exists():
+            resultados.append(DiagnosticoConciliacion(factura.pk,ncf,factura.total,None,"YA_VINCULADA","Ya existe una CxC vinculada."));continue
+        if not factura_historica_fiscalmente_emitida(factura):
+            resultados.append(DiagnosticoConciliacion(factura.pk,ncf,factura.total,None,"NO_ELEGIBLE","La emisión fiscal electrónica no está confirmada."));continue
+        cliente,motivo=resolver_cliente_historico(factura)
+        antecedentes=CuentaLegada.objects.filter(cliente__iexact=factura.cliente_nombre)
+        if antecedentes.exists():
+            resultados.append(DiagnosticoConciliacion(factura.pk,ncf,factura.total,None,"REVISAR_PAGOS","Existen antecedentes financieros textuales sin vínculo inequívoco."));continue
+        resultados.append(DiagnosticoConciliacion(factura.pk,ncf,factura.total,factura.total,"PROPUESTA" if cliente else "REVISAR_CLIENTE",motivo))
+    return resultados

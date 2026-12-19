@@ -5,6 +5,8 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404,redirect,render
+from django.core.paginator import Paginator
+from django.db.models import Q, Sum
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 from conduces.services import obtener_empresa_usuario
@@ -25,6 +27,26 @@ def dashboard(request):
 def listado(request,tipo):
     e=_e(request);mapa={"reservas":ReservaComercial,"preparaciones":PreparacionPedido,"picking":TareaPicking,"packing":PackingPedido,"despachos":DespachoComercial,"conduces":ConduceComercial,"entregas":EntregaComercial,"facturas":FacturaVenta,"cxc":CuentaPorCobrar,"cobros":ReciboCobro,"factoring":CesionFactoring};m=mapa.get(tipo)
     if not m:raise PermissionDenied
+    if tipo=="cxc":
+        if not request.user.has_perm("comercial.view_cuentaporcobrar"):raise PermissionDenied
+        q=CuentaPorCobrar.objects.filter(empresa=e).select_related("factura__cliente","factura_historica__comprobante","cliente").order_by("-fecha_emision","-pk")
+        texto=request.GET.get("q","").strip();estado=request.GET.get("estado","");desde=request.GET.get("desde","");hasta=request.GET.get("hasta","");saldo=request.GET.get("saldo","")
+        if texto:q=q.filter(Q(factura__numero__icontains=texto)|Q(factura__ncf__icontains=texto)|Q(factura_historica__comprobante__ncf__icontains=texto)|Q(cliente__nombre_comercial__icontains=texto)|Q(cliente_nombre__icontains=texto))
+        if estado:q=q.filter(estado=estado)
+        if desde:q=q.filter(fecha_emision__gte=desde)
+        if hasta:q=q.filter(fecha_emision__lte=hasta)
+        if saldo=="pendiente":q=q.filter(saldo__gt=0)
+        elif saldo=="cero":q=q.filter(saldo=0)
+        pagina=Paginator(q,25).get_page(request.GET.get("page"))
+        filas=[]
+        for cuenta in pagina:
+            creditos=debitos=Decimal("0")
+            if cuenta.factura_id:
+                creditos=cuenta.factura.notacreditoventa_set.filter(estado__in=["APROBADA","EMITIDA"]).aggregate(t=Sum("total"))["t"] or Decimal("0")
+                debitos=cuenta.factura.notadebitoventa_set.filter(estado__in=["APROBADA","EMITIDA"]).aggregate(t=Sum("total"))["t"] or Decimal("0")
+            cobros=cuenta.aplicaciones.filter(revertida=False).aggregate(t=Sum("monto"))["t"] or Decimal("0")
+            filas.append({"cuenta":cuenta,"original":cuenta.monto_original,"creditos":creditos,"debitos":debitos,"ajustado":cuenta.monto_original+debitos-creditos,"cobros":cobros})
+        return render(request,"comercial/o2c_full/cxc_lista.html",{"empresa":e,"pagina":pagina,"filas":filas,"filtros":request.GET})
     return render(request,"comercial/o2c_full/lista.html",{"empresa":e,"titulo":tipo.title(),"tipo":tipo,"items":m.objects.filter(empresa=e).order_by("-pk")[:100]})
 @login_required
 def factura_financiera(request,pk):
@@ -33,6 +55,12 @@ def factura_financiera(request,pk):
     factura,resumen=resumen_financiero_factura(empresa=e,factura_id=pk)
     historial,cesion=historial_financiero_factura(factura)
     return render(request,"comercial/o2c_full/factura_financiera.html",{"empresa":e,"factura":factura,"resumen":resumen,"historial_financiero":historial,"cesion":cesion,"puede_cobrar":request.user.has_perm("comercial.registrar_cobro"),"puede_nc":request.user.has_perm("comercial.add_notacreditoventa"),"puede_nd":request.user.has_perm("comercial.add_notadebitoventa"),"puede_factoring":request.user.has_perm("comercial.gestionar_factoring_o2c")})
+@login_required
+def cxc_detalle(request,pk):
+    e=_e(request)
+    if not request.user.has_perm("comercial.view_cuentaporcobrar"):raise PermissionDenied
+    cuenta=get_object_or_404(CuentaPorCobrar.objects.select_related("factura","factura_historica__comprobante","cliente","moneda"),pk=pk,empresa=e)
+    return render(request,"comercial/o2c_full/cxc_detalle.html",{"empresa":e,"cuenta":cuenta,"movimientos":cuenta.movimientos.order_by("-fecha"),"aplicaciones":cuenta.aplicaciones.filter(revertida=False).select_related("recibo").order_by("-fecha"),"puede_cobrar":request.user.has_perm("comercial.registrar_cobro") and bool(cuenta.cliente_id and cuenta.moneda_id)})
 @require_POST
 @login_required
 def factura_cobrar(request,pk):
@@ -94,7 +122,9 @@ def entrega_facturar(request,pk):
 @require_POST
 @login_required
 def cobrar(request,pk):
-    c=_c(request);cuenta=get_object_or_404(CuentaPorCobrar,pk=pk,empresa=c.empresa);m=Decimal(request.POST["monto"]);r=registrar_cobro(context=c,cliente=cuenta.cliente,moneda=cuenta.moneda,monto=m,metodo=request.POST.get("metodo","TRANSFERENCIA"));aplicar_cobro(context=c,recibo_id=r.pk,cuenta_id=cuenta.pk,monto=m);return redirect("comercial:o2c_full_lista",tipo="cxc")
+    c=_c(request)
+    if not request.user.has_perm("comercial.registrar_cobro"):raise PermissionDenied
+    cuenta=get_object_or_404(CuentaPorCobrar,pk=pk,empresa=c.empresa,cliente__isnull=False,moneda__isnull=False);m=Decimal(request.POST["monto"]);r=registrar_cobro(context=c,cliente=cuenta.cliente,moneda=cuenta.moneda,monto=m,metodo=request.POST.get("metodo","TRANSFERENCIA"),referencia=request.POST.get("referencia",""));aplicar_cobro(context=c,recibo_id=r.pk,cuenta_id=cuenta.pk,monto=m);return redirect("comercial:cxc_detalle",pk=cuenta.pk)
 @login_required
 def exportar(request,tipo,formato):
     e=_e(request);mapa={"facturas":FacturaVenta,"cxc":CuentaPorCobrar,"cobros":ReciboCobro,"entregas":EntregaComercial,"despachos":DespachoComercial}

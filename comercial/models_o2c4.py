@@ -153,8 +153,18 @@ class SolicitudAnulacionNotaVenta(O2CBase):
 
 class CuentaPorCobrar(O2CBase):
     ESTADOS=[(x,x.replace("_"," ").title()) for x in ("PENDIENTE","PARCIAL","COBRADA","VENCIDA","EN_MORA","CEDIDA_FACTORING","EN_DISPUTA","CANCELADA")]
-    factura=models.OneToOneField(FacturaVenta,on_delete=models.PROTECT,related_name="cuenta_cobrar");cliente=models.ForeignKey("comercial.Cliente",on_delete=models.PROTECT,related_name="cuentas_cobrar");moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT);fecha_emision=models.DateField();fecha_vencimiento=models.DateField();monto_original=models.DecimalField(max_digits=18,decimal_places=2);saldo=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=20,choices=ESTADOS,default="PENDIENTE");bucket_aging=models.CharField(max_length=12,default="CORRIENTE")
-    class Meta:permissions=[("gestionar_cxc","Puede gestionar cuentas por cobrar"),("exportar_cxc","Puede exportar CxC")]
+    factura=models.OneToOneField(FacturaVenta,on_delete=models.PROTECT,related_name="cuenta_cobrar",null=True,blank=True);factura_historica=models.OneToOneField("conduces.Factura",on_delete=models.PROTECT,related_name="cuenta_cobrar",null=True,blank=True);cliente=models.ForeignKey("comercial.Cliente",on_delete=models.PROTECT,related_name="cuentas_cobrar",null=True,blank=True);cliente_nombre=models.CharField(max_length=255,blank=True);cliente_rnc=models.CharField(max_length=30,blank=True);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);fecha_emision=models.DateField();fecha_vencimiento=models.DateField();monto_original=models.DecimalField(max_digits=18,decimal_places=2);saldo=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=20,choices=ESTADOS,default="PENDIENTE");bucket_aging=models.CharField(max_length=12,default="CORRIENTE");requiere_revision=models.BooleanField(default=False);observacion_revision=models.TextField(blank=True)
+    class Meta:
+        permissions=[("gestionar_cxc","Puede gestionar cuentas por cobrar"),("exportar_cxc","Puede exportar CxC")]
+        constraints=[models.CheckConstraint(condition=(Q(factura__isnull=False,factura_historica__isnull=True)|Q(factura__isnull=True,factura_historica__isnull=False)),name="o2c_cxc_un_origen_ck")]
+    @property
+    def origen(self):return "O2C" if self.factura_id else "TRADICIONAL"
+    @property
+    def documento(self):return self.factura or self.factura_historica
+    @property
+    def numero_documento(self):return self.factura.numero if self.factura_id else (self.factura_historica.comprobante.ncf if self.factura_historica.comprobante_id else f"HIST-{self.factura_historica_id}")
+    @property
+    def ncf_documento(self):return self.factura.ncf if self.factura_id else (self.factura_historica.comprobante.ncf if self.factura_historica.comprobante_id else "")
 class MovimientoCxC(models.Model):
     cuenta=models.ForeignKey(CuentaPorCobrar,on_delete=models.CASCADE,related_name="movimientos");tipo=models.CharField(max_length=20,choices=[("CARGO","Cargo"),("COBRO","Cobro"),("NOTA_CREDITO","Nota crédito"),("NOTA_DEBITO","Nota débito"),("REVERSO","Reverso")]);monto=models.DecimalField(max_digits=18,decimal_places=2);saldo_anterior=models.DecimalField(max_digits=18,decimal_places=2);saldo_posterior=models.DecimalField(max_digits=18,decimal_places=2);referencia=models.CharField(max_length=80);fecha=models.DateTimeField(auto_now_add=True)
 class CuotaCxC(models.Model):

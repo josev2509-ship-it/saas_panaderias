@@ -2380,6 +2380,7 @@ def crear_rango_ncf(request):
 @login_required(login_url="login_usuario")
 @modulo_requerido("modulo_facturacion")
 @suscripcion_requerida
+@transaction.atomic
 def generar_factura(request):
     empresa = obtener_empresa(request)
 
@@ -2515,6 +2516,9 @@ def generar_factura(request):
     comprobante.usado = True
     comprobante.fecha_uso = timezone.localdate()
     comprobante.save()
+
+    from comercial.application.legacy_cxc import crear_cxc_factura_historica
+    crear_cxc_factura_historica(factura_id=factura.pk,usuario=request.user,request=request)
 
     messages.success(request, f"Factura generada correctamente con NCF {comprobante.ncf}.")
 
