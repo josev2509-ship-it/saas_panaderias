@@ -45,7 +45,8 @@ def listado(request,tipo):
                 creditos=cuenta.factura.notacreditoventa_set.filter(estado__in=["APROBADA","EMITIDA"]).aggregate(t=Sum("total"))["t"] or Decimal("0")
                 debitos=cuenta.factura.notadebitoventa_set.filter(estado__in=["APROBADA","EMITIDA"]).aggregate(t=Sum("total"))["t"] or Decimal("0")
             cobros=cuenta.aplicaciones.filter(revertida=False).aggregate(t=Sum("monto"))["t"] or Decimal("0")
-            filas.append({"cuenta":cuenta,"original":cuenta.monto_original,"creditos":creditos,"debitos":debitos,"ajustado":cuenta.monto_original+debitos-creditos,"cobros":cobros})
+            original=cuenta.factura.total if cuenta.factura_id else cuenta.factura_historica.total
+            filas.append({"cuenta":cuenta,"original":original,"creditos":creditos,"debitos":debitos,"ajustado":original+debitos-creditos,"cobros":cobros})
         return render(request,"comercial/o2c_full/cxc_lista.html",{"empresa":e,"pagina":pagina,"filas":filas,"filtros":request.GET})
     return render(request,"comercial/o2c_full/lista.html",{"empresa":e,"titulo":tipo.title(),"tipo":tipo,"items":m.objects.filter(empresa=e).order_by("-pk")[:100]})
 @login_required

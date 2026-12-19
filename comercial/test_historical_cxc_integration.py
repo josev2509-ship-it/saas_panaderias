@@ -125,3 +125,74 @@ class HistoricalCxCIntegrationTest(TestCase):
 
     def test_17_ecf_incompleto_no_crea_cxc(self):
         f=self.historica();f.es_electronica=True;f.encf="E310000000001";f.save(update_fields=["es_electronica","encf"]);c,creada=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);self.assertIsNone(c);self.assertFalse(creada)
+
+    def test_18_listado_historico_conserva_original_y_no_duplica_deuda(self):
+        factura = self.historica()
+        cuenta, creada = crear_cxc_factura_historica(factura_id=factura.pk, usuario=self.user)
+        repetida, creada_repetida = crear_cxc_factura_historica(
+            factura_id=factura.pk, usuario=self.user,
+        )
+        self.assertTrue(creada)
+        self.assertFalse(creada_repetida)
+        self.assertEqual(repetida.pk, cuenta.pk)
+        self.client.force_login(self.user)
+        for etapa, importe, cobrado, saldo in (
+            ("inicial", "0", "0", "1000"),
+            ("parcial", "400", "400", "600"),
+            ("total", "600", "1000", "0"),
+        ):
+            with self.subTest(etapa=etapa):
+                if Decimal(importe):
+                    contexto = OperationContext(
+                        empresa=self.empresa, usuario=self.user,
+                        clave_idempotente=f"{self._testMethodName}:{etapa}",
+                    )
+                    recibo = registrar_cobro(
+                        context=contexto, cliente=self.cliente, moneda=self.me,
+                        monto=Decimal(importe), metodo="EFECTIVO",
+                    )
+                    aplicar_cobro(
+                        context=contexto, recibo_id=recibo.pk, cuenta_id=cuenta.pk,
+                        monto=Decimal(importe),
+                    )
+                cuenta.refresh_from_db()
+                antes = (
+                    cuenta.monto_original, cuenta.saldo, cuenta.estado,
+                    cuenta.movimientos.count(), cuenta.aplicaciones.count(),
+                )
+                listado = self.client.get(reverse("comercial:o2c_full_lista", args=["cxc"]))
+                self.assertEqual(listado.status_code, 200)
+                self.assertEqual(len(listado.context["filas"]), 1)
+                fila = listado.context["filas"][0]
+                self.assertEqual(fila["cuenta"].pk, cuenta.pk)
+                self.assertEqual(fila["cuenta"].origen, "TRADICIONAL")
+                self.assertEqual(
+                    (
+                        fila["original"], fila["creditos"], fila["debitos"],
+                        fila["ajustado"], fila["cobros"], fila["cuenta"].saldo,
+                    ),
+                    (
+                        Decimal("1000"), Decimal("0"), Decimal("0"),
+                        Decimal("1000"), Decimal(cobrado), Decimal(saldo),
+                    ),
+                )
+                detalle = self.client.get(reverse("comercial:cxc_detalle", args=[cuenta.pk]))
+                self.assertEqual(detalle.status_code, 200)
+                self.assertEqual(detalle.context["cuenta"].saldo, Decimal(saldo))
+                cuenta.refresh_from_db()
+                self.assertEqual(
+                    (
+                        cuenta.monto_original, cuenta.saldo, cuenta.estado,
+                        cuenta.movimientos.count(), cuenta.aplicaciones.count(),
+                    ),
+                    antes,
+                )
+                self.assertEqual(
+                    CuentaPorCobrar.objects.filter(empresa=self.empresa).count(), 1,
+                )
+        factura.refresh_from_db()
+        self.assertEqual(factura.total, Decimal("1000"))
+        self.assertEqual(factura.comprobante.ncf, "B1500000001")
+        self.assertFalse(NotaCreditoVenta.objects.filter(empresa=self.empresa).exists())
+        self.assertFalse(NotaDebitoVenta.objects.filter(empresa=self.empresa).exists())
+        self.assertFalse(FacturaVenta.objects.filter(empresa=self.empresa).exists())

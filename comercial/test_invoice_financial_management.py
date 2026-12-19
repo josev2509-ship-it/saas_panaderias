@@ -85,3 +85,104 @@ class InvoiceFinancialManagementTest(TestCase):
 
     def test_11_factura_original_permanece_inmutable(self):
         f=self.factura();f.refresh_from_db();original=(f.total,f.ncf);r=registrar_cobro(context=self.ctx,cliente=self.cliente,moneda=self.me,monto=100,metodo="EFECTIVO");aplicar_cobro(context=self.ctx,recibo_id=r.pk,cuenta_id=f.cuenta_cobrar.pk,monto=100);f.refresh_from_db();self.assertEqual((f.total,f.ncf),original)
+
+    def _factura_con_nc_y_nd_emitidas(self):
+        factura = self.factura()
+        emitir_nota_venta(
+            context=self.ctx, tipo="CREDITO", factura_id=factura.pk,
+            motivo="Ajuste de crédito", monto=Decimal("100"),
+        )
+        emitir_nota_venta(
+            context=self.ctx, tipo="DEBITO", factura_id=factura.pk,
+            motivo="Cargo adicional", monto=Decimal("25"),
+        )
+        return factura
+
+    def _assert_cuadre_listado_y_detalle(self, factura, *, cobrado, saldo):
+        factura.refresh_from_db()
+        cuenta = CuentaPorCobrar.objects.get(factura=factura)
+        antes = (
+            cuenta.monto_original, cuenta.saldo, cuenta.estado,
+            cuenta.movimientos.count(), cuenta.aplicaciones.count(),
+        )
+        original = (factura.total, factura.ncf)
+        self.client.force_login(self.user)
+        listado = self.client.get(reverse("comercial:o2c_full_lista", args=["cxc"]))
+        self.assertEqual(listado.status_code, 200)
+        filas = [fila for fila in listado.context["filas"] if fila["cuenta"].pk == cuenta.pk]
+        self.assertEqual(len(filas), 1)
+        fila = filas[0]
+        esperado = (
+            Decimal("1000"), Decimal("100"), Decimal("25"), Decimal("925"),
+            Decimal(cobrado), Decimal(saldo),
+        )
+        self.assertEqual(
+            (
+                fila["original"], fila["creditos"], fila["debitos"],
+                fila["ajustado"], fila["cobros"], fila["cuenta"].saldo,
+            ),
+            esperado,
+        )
+        detalle = self.client.get(reverse("comercial:factura_financiera", args=[factura.pk]))
+        self.assertEqual(detalle.status_code, 200)
+        resumen = detalle.context["resumen"]
+        self.assertEqual(
+            (
+                resumen.importe_original, resumen.notas_credito, resumen.notas_debito,
+                resumen.importe_ajustado, resumen.cobros_aplicados, resumen.saldo_cxc,
+            ),
+            esperado,
+        )
+        cuenta.refresh_from_db()
+        factura.refresh_from_db()
+        self.assertEqual(
+            (
+                cuenta.monto_original, cuenta.saldo, cuenta.estado,
+                cuenta.movimientos.count(), cuenta.aplicaciones.count(),
+            ),
+            antes,
+        )
+        self.assertEqual((factura.total, factura.ncf), original)
+        self.assertEqual(CuentaPorCobrar.objects.filter(factura=factura).count(), 1)
+
+    def test_12_listado_y_detalle_no_duplican_nd_emitida(self):
+        factura = self._factura_con_nc_y_nd_emitidas()
+        cuenta = CuentaPorCobrar.objects.get(factura=factura)
+        self.assertEqual(cuenta.monto_original, Decimal("1025"))
+        self.assertEqual(cuenta.saldo, Decimal("925"))
+        self._assert_cuadre_listado_y_detalle(factura, cobrado="0", saldo="925")
+
+    def test_13_listado_y_detalle_excluyen_notas_anuladas_y_borradores(self):
+        factura = self._factura_con_nc_y_nd_emitidas()
+        for modelo, prefijo in ((NotaCreditoVenta, "NC"), (NotaDebitoVenta, "ND")):
+            for estado in ("ANULADA", "BORRADOR"):
+                modelo.objects.create(
+                    empresa=self.empresa, numero=f"{prefijo}-{estado}", factura=factura,
+                    moneda=self.me, motivo="Registro sin efecto vigente", estado=estado,
+                    total=Decimal("70"), creado_por=self.user,
+                )
+        self._assert_cuadre_listado_y_detalle(factura, cobrado="0", saldo="925")
+
+    def test_14_cuadre_con_notas_y_cobros_parcial_y_total(self):
+        factura = self._factura_con_nc_y_nd_emitidas()
+        cuenta = CuentaPorCobrar.objects.get(factura=factura)
+        for clave, importe, cobrado, saldo in (
+            ("parcial", "400", "400", "525"),
+            ("total", "525", "925", "0"),
+        ):
+            with self.subTest(etapa=clave):
+                contexto = OperationContext(
+                    empresa=self.empresa, usuario=self.user,
+                    clave_idempotente=f"{self._testMethodName}:{clave}",
+                )
+                recibo = registrar_cobro(
+                    context=contexto, cliente=self.cliente, moneda=self.me,
+                    monto=Decimal(importe), metodo="EFECTIVO",
+                )
+                aplicar_cobro(
+                    context=contexto, recibo_id=recibo.pk, cuenta_id=cuenta.pk,
+                    monto=Decimal(importe),
+                )
+                self._assert_cuadre_listado_y_detalle(factura, cobrado=cobrado, saldo=saldo)
+        cuenta.refresh_from_db()
+        self.assertEqual(cuenta.estado, "COBRADA")
