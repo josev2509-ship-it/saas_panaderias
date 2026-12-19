@@ -1,0 +1,144 @@
+name: Validacion PostgreSQL gestion financiera
+
+on:
+  push:
+    branches:
+      - ci/validacion-postgresql-gestion-financiera
+
+permissions:
+  contents: read
+
+jobs:
+  validar-finanzas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: sastre_ci
+          POSTGRES_USER: sastre_ci
+          POSTGRES_PASSWORD: sastre_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sastre_ci -d sastre_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://sastre_ci:sastre_ci_password@127.0.0.1:5432/sastre_ci
+      DEBUG: "1"
+      SECRET_KEY: django-insecure-financial-ci-only
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Instalar dependencias de pruebas
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install playwright==1.52.0
+          python -m playwright install --with-deps chromium
+
+      - name: Confirmar PostgreSQL aislado
+        run: |
+          python manage.py check
+          python manage.py shell -c "from django.db import connection; print('DATABASE_VENDOR=' + connection.vendor); assert connection.vendor == 'postgresql'"
+          test "$DATABASE_URL" = "postgresql://sastre_ci:sastre_ci_password@127.0.0.1:5432/sastre_ci"
+
+      - name: Migrar desde cero hasta 0019
+        run: |
+          python manage.py migrate --noinput
+          python manage.py shell -c "from django.db.migrations.recorder import MigrationRecorder; q=MigrationRecorder.Migration.objects; expected=['0017_cesionfactoring_base_anticipo_and_more','0018_cuentaporcobrar_cliente_nombre_and_more','0019_alter_cuentaporcobrar_fecha_vencimiento']; assert all(q.filter(app='comercial',name=n).exists() for n in expected); print('MIGRATIONS_0017_0019=OK')"
+          python manage.py makemigrations --check --dry-run
+
+      - name: Restriccion XOR e integridad del esquema
+        run: python .github/ci/validate_financial_schema.py
+
+      - name: Concurrencia NCF PostgreSQL
+        run: python manage.py test comercial.tests_notes_postgresql.NotesPostgreSQLConcurrencyTest --verbosity 2
+
+      - name: Concurrencia cobros y factoring PostgreSQL
+        run: python manage.py test comercial.tests_financial_postgresql.FinancialPostgreSQLConcurrencyTest --verbosity 2
+
+      - name: Regresion financiera focal
+        run: >-
+          python manage.py test
+          comercial.test_invoice_financial_management
+          comercial.test_historical_cxc_integration
+          comercial.tests_sales_notes
+          comercial.tests_o2c_financial_hardening
+          comercial.tests_o2c_security_hardening
+          conduces.test_facturacion_notas_integration
+          --verbosity 2
+
+      - name: Regresion comercial completa sin omisiones
+        run: |
+          set -o pipefail
+          python manage.py test comercial --verbosity 1 2>&1 | tee commercial-test.log
+          ! grep -E "skipped=[1-9]|skipped '[^']+'" commercial-test.log
+
+      - name: Conciliacion historica en simulacion
+        run: python .github/ci/validate_historical_reconciliation.py
+
+      - name: Preparar datos visuales sinteticos
+        run: python .github/ci/seed_financial_ui.py
+
+      - name: Iniciar servidor local de CI
+        run: |
+          python manage.py runserver 127.0.0.1:8000 --noreload > /tmp/sastre-ui.log 2>&1 &
+          for i in {1..30}; do curl --fail --silent http://127.0.0.1:8000/login/ >/dev/null && exit 0; sleep 1; done
+          cat /tmp/sastre-ui.log
+          exit 1
+
+      - name: Capturas escritorio y movil
+        run: python .github/ci/capture_financial_ui.py
+
+      - name: Publicar evidencia visual
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gestion-financiera-escritorio-movil
+          path: artifacts/gestion-financiera/
+          if-no-files-found: error
+          retention-days: 14
+
+  validar-actualizacion-0016-a-0019:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: sastre_upgrade_ci
+          POSTGRES_USER: sastre_upgrade_ci
+          POSTGRES_PASSWORD: sastre_upgrade_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sastre_upgrade_ci -d sastre_upgrade_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://sastre_upgrade_ci:sastre_upgrade_password@127.0.0.1:5432/sastre_upgrade_ci
+      DEBUG: "1"
+      SECRET_KEY: django-insecure-upgrade-ci-only
+      EMAIL_BACKEND: django.core.mail.backends.locmem.EmailBackend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Construir esquema anterior y datos historicos sinteticos
+        run: python .github/ci/validate_upgrade_0016_to_0019.py prepare
+      - name: Aplicar 0017 a 0019 y verificar conservacion
+        run: python .github/ci/validate_upgrade_0016_to_0019.py upgrade-and-verify
