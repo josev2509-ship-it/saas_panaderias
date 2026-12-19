@@ -56,5 +56,49 @@ class O2CFinancialHardeningTest(TestCase):
  def test_18_reversion_integral_idempotente(self):f=self.invoice();contabilizar_factura_emitida(context=self.ctx,factura_id=f.pk);r=self.receipt(f.cuenta_cobrar,100);integrar_cobro(context=self.ctx,recibo_id=r.pk,cuenta_bancaria_id=self.bank.pk);a=revertir_cobro_integral(context=self.ctx,recibo_id=r.pk,motivo="Error");b=revertir_cobro_integral(context=self.ctx,recibo_id=r.pk,motivo="Error");self.assertEqual((a["estado"],b["estado"]),("REVERTIDO","REVERTIDO"))
  def test_19_factoring_valido(self):f=self.invoice();c=solicitar_factoring(context=self.ctx,cuenta_id=f.cuenta_cobrar.pk,factor="Factor",porcentaje=80);c=avanzar_factoring(context=self.ctx,pk=c.pk,estado="APROBADA");r=desembolsar_factoring(context=self.ctx,cesion_id=c.pk,cuenta_bancaria_id=self.bank.pk,comision=10,costo_financiero=10,referencia="FAC");self.assertEqual(r["neto"],"980.00")
  def test_20_factoring_duplicado_bloqueado(self):
-  f=self.invoice();solicitar_factoring(context=self.ctx,cuenta_id=f.cuenta_cobrar.pk,factor="A",porcentaje=80)
-  with self.assertRaises(IntegrityError):solicitar_factoring(context=self.ctx,cuenta_id=f.cuenta_cobrar.pk,factor="B",porcentaje=80)
+  f = self.invoice()
+  cuenta = f.cuenta_cobrar
+  cesion = solicitar_factoring(
+      context=self.ctx, cuenta_id=cuenta.pk, factor="A", porcentaje=80
+  )
+  cuenta.refresh_from_db()
+  campos_cesion = (
+      "pk", "factor", "monto_cedido", "porcentaje_anticipo",
+      "monto_anticipo_acordado", "estado",
+  )
+  cesion_antes = CesionFactoring.objects.values(*campos_cesion).get(pk=cesion.pk)
+  cuenta_antes = (cuenta.saldo, cuenta.estado)
+  aplicaciones_antes = list(cuenta.aplicaciones.order_by("pk").values_list("pk", flat=True))
+  movimientos_antes = list(cuenta.movimientos.order_by("pk").values_list("pk", flat=True))
+  movimientos_factor_antes = list(cesion.movimientos.order_by("pk").values_list("pk", flat=True))
+  tesoreria_antes = MovimientoTesoreria.objects.filter(empresa=self.e).count()
+  asientos_antes = AsientoContable.objects.filter(empresa=self.e).count()
+
+  with self.assertRaisesMessage(
+      ValidationError, "La cuenta ya tiene una cesión de factoring."
+  ):
+   solicitar_factoring(
+       context=self.ctx, cuenta_id=cuenta.pk, factor="B", porcentaje=80
+   )
+
+  self.assertEqual(CesionFactoring.objects.filter(cuenta=cuenta).count(), 1)
+  self.assertEqual(
+      CesionFactoring.objects.values(*campos_cesion).get(cuenta=cuenta),
+      cesion_antes,
+  )
+  cuenta.refresh_from_db()
+  self.assertEqual((cuenta.saldo, cuenta.estado), cuenta_antes)
+  self.assertEqual(
+      list(cuenta.aplicaciones.order_by("pk").values_list("pk", flat=True)),
+      aplicaciones_antes,
+  )
+  self.assertEqual(
+      list(cuenta.movimientos.order_by("pk").values_list("pk", flat=True)),
+      movimientos_antes,
+  )
+  self.assertEqual(
+      list(cesion.movimientos.order_by("pk").values_list("pk", flat=True)),
+      movimientos_factor_antes,
+  )
+  self.assertEqual(MovimientoTesoreria.objects.filter(empresa=self.e).count(), tesoreria_antes)
+  self.assertEqual(AsientoContable.objects.filter(empresa=self.e).count(), asientos_antes)

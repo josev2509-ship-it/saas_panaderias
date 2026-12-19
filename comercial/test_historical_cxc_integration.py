@@ -31,12 +31,12 @@ class HistoricalCxCIntegrationTest(TestCase):
         cls.cliente=Cliente.objects.create(empresa=cls.empresa,codigo="CLI-H",tipo_cliente=Cliente.Tipo.INSTITUCION_GUBERNAMENTAL,nombre_comercial="Institución",rnc_cedula="401-50561-4",condicion_pago=Cliente.CondicionPago.CREDITO,dias_credito=30,moneda_comercial=cls.me,creado_por=cls.user)
         cls.otro_cliente=Cliente.objects.create(empresa=cls.other,codigo="CLI-O",tipo_cliente=Cliente.Tipo.CLIENTE_PRIVADO,nombre_comercial="Otro",rnc_cedula="101000001",condicion_pago=Cliente.CondicionPago.CREDITO,moneda_comercial=cls.ome,creado_por=cls.other_user)
 
-    def historica(self,numero="B1500000001",estado="emitida",empresa=None,total="1000",rnc="401-50561-4"):
+    def historica(self,numero="B1500000001",estado="emitida",empresa=None,total="1000",rnc="401-50561-4",pk=None):
         empresa=empresa or self.empresa;hoy=timezone.localdate();cf=ComprobanteFiscal.objects.create(empresa=empresa,tipo="B15",ncf=numero,fecha_validez=hoy+timedelta(days=30),usado=True)
-        return Factura.objects.create(empresa=empresa,comprobante=cf,cliente_nombre="Institución",cliente_rnc=rnc,fecha_factura=hoy,fecha_inicio=hoy,fecha_fin=hoy,total=total,estado=estado)
+        return Factura.objects.create(pk=pk,empresa=empresa,comprobante=cf,cliente_nombre="Institución",cliente_rnc=rnc,fecha_factura=hoy,fecha_inicio=hoy,fecha_fin=hoy,total=total,estado=estado)
 
-    def o2c(self,numero="O2C-1",total="1000"):
-        hoy=timezone.localdate();f=FacturaVenta.objects.create(empresa=self.empresa,numero=numero,cliente=self.cliente,moneda=self.me,fecha=hoy,vence_el=hoy+timedelta(days=30),estado="EMITIDA",total=total,creado_por=self.user)
+    def o2c(self,numero="O2C-1",total="1000",pk=None):
+        hoy=timezone.localdate();f=FacturaVenta.objects.create(pk=pk,empresa=self.empresa,numero=numero,cliente=self.cliente,moneda=self.me,fecha=hoy,vence_el=hoy+timedelta(days=30),estado="EMITIDA",total=total,creado_por=self.user)
         c=CuentaPorCobrar.objects.create(empresa=self.empresa,factura=f,cliente=self.cliente,moneda=self.me,fecha_emision=hoy,fecha_vencimiento=f.vence_el,monto_original=total,saldo=total,creado_por=self.user)
         return f,c
 
@@ -66,7 +66,40 @@ class HistoricalCxCIntegrationTest(TestCase):
         f=self.historica();self.assertEqual(len(simular_conciliacion_facturas_historicas(empresa=self.empresa)),1);self.assertEqual(CuentaPorCobrar.objects.count(),0);a,_=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);b,creada=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);self.assertEqual(a.pk,b.pk);self.assertFalse(creada)
 
     def test_09_ids_iguales_de_modelos_no_se_confunden(self):
-        h=self.historica();o,c=self.o2c();hc,_=crear_cxc_factura_historica(factura_id=h.pk,usuario=self.user);self.assertEqual(h.pk,o.pk);self.assertNotEqual(hc.pk,c.pk);self.assertEqual({hc.origen,c.origen},{"TRADICIONAL","O2C"})
+        pk_compartido = max(
+            Factura.objects.order_by("-pk").values_list("pk", flat=True).first() or 0,
+            FacturaVenta.objects.order_by("-pk").values_list("pk", flat=True).first() or 0,
+        ) + 1
+        h = self.historica(pk=pk_compartido, total="1000")
+        o, c = self.o2c(pk=pk_compartido, total="2000")
+        hc, creada = crear_cxc_factura_historica(factura_id=h.pk, usuario=self.user)
+        self.assertTrue(creada)
+        self.assertEqual(h.pk, o.pk)
+        self.assertNotEqual(hc.pk, c.pk)
+        self.assertEqual(hc.factura_historica_id, h.pk)
+        self.assertIsNone(hc.factura_id)
+        self.assertEqual(c.factura_id, o.pk)
+        self.assertIsNone(c.factura_historica_id)
+        self.assertEqual((hc.origen, c.origen), ("TRADICIONAL", "O2C"))
+        self.assertEqual(hc.documento, h)
+        self.assertEqual(c.documento, o)
+
+        ctx = OperationContext(
+            empresa=self.empresa, usuario=self.user, clave_idempotente="origenes-mismo-pk"
+        )
+        recibo = registrar_cobro(
+            context=ctx, cliente=self.cliente, moneda=self.me,
+            monto=Decimal("100"), metodo="EFECTIVO",
+        )
+        aplicar_cobro(
+            context=ctx, recibo_id=recibo.pk, cuenta_id=hc.pk, monto=Decimal("100")
+        )
+        hc.refresh_from_db()
+        c.refresh_from_db()
+        self.assertEqual(hc.saldo, Decimal("900"))
+        self.assertEqual(c.saldo, Decimal("2000"))
+        self.assertEqual(recibo.aplicaciones.get().cuenta_id, hc.pk)
+        self.assertFalse(c.aplicaciones.exists())
 
     def test_10_paginacion_supera_cien_registros(self):
         hoy=timezone.localdate();facturas=[FacturaVenta(empresa=self.empresa,numero=f"P-{i:03}",cliente=self.cliente,moneda=self.me,fecha=hoy,vence_el=hoy,estado="EMITIDA",total=1,creado_por=self.user) for i in range(101)];FacturaVenta.objects.bulk_create(facturas);CuentaPorCobrar.objects.bulk_create([CuentaPorCobrar(empresa=self.empresa,factura=f,cliente=self.cliente,moneda=self.me,fecha_emision=hoy,fecha_vencimiento=hoy,monto_original=1,saldo=1,creado_por=self.user) for f in FacturaVenta.objects.filter(numero__startswith="P-")]);self.client.force_login(self.user);r=self.client.get(reverse("comercial:o2c_full_lista",args=["cxc"]));self.assertEqual(len(r.context["pagina"]),25);self.assertEqual(r.context["pagina"].paginator.count,101);self.assertTrue(r.context["pagina"].has_next())
