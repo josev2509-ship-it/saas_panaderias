@@ -1,15 +1,27 @@
 {% extends "base.html" %}
+{% block extra_head %}
+{{ block.super }}
+<style>
+.notes-finance-page .notes-filter-form{display:block}
+.notes-finance-page .notes-filter-form .form-grid{width:100%;min-width:0}
+.notes-finance-page .notes-filter-form label{min-width:0}
+.notes-finance-page .notes-filter-actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1rem;position:static;inset:auto;z-index:auto;padding:0;border:0;background:transparent;box-shadow:none;backdrop-filter:none}
+@media(max-width:768px){
+  .notes-finance-page .notes-filter-actions>*{flex:1 1 100%;width:100%}
+}
+</style>
+{% endblock %}
 {% block title %}Notas de Crédito y Débito{% endblock %}
 {% block content %}
-<section class="el-page" data-enterprise-list>
+<section class="el-page notes-finance-page" data-enterprise-list>
   <header class="topbar"><div><h1>Notas de Crédito y Débito</h1><p>Historial fiscal y financiero permanente de la empresa activa.</p></div><a class="ds-btn ds-btn--secondary" href="{% url 'comercial:o2c_full_lista' 'facturas' %}">Facturas</a></header>
-  <form method="get" class="ds-card ds-form" aria-label="Filtros de notas"><div class="form-grid">
+  <form method="get" class="ds-card ds-form notes-filter-form" aria-label="Filtros de notas"><div class="form-grid">
     <label>Número o NCF<input name="q" value="{{ filtros.q }}"></label><label>Factura original<input name="factura" value="{{ filtros.factura }}"></label><label>Cliente<input name="cliente" value="{{ filtros.cliente }}"></label><label>Desde<input type="date" name="desde" value="{{ filtros.desde }}"></label><label>Hasta<input type="date" name="hasta" value="{{ filtros.hasta }}"></label>
     <label>Tipo<select name="tipo"><option value="">Todos</option><option value="credito" {% if filtros.tipo == 'credito' %}selected{% endif %}>Crédito</option><option value="debito" {% if filtros.tipo == 'debito' %}selected{% endif %}>Débito</option></select></label>
     <label>Comprobante<select name="comprobante"><option value="">Todos</option><option {% if filtros.comprobante == 'B03' %}selected{% endif %}>B03</option><option {% if filtros.comprobante == 'B04' %}selected{% endif %}>B04</option><option {% if filtros.comprobante == 'E33' %}selected{% endif %}>E33</option><option {% if filtros.comprobante == 'E34' %}selected{% endif %}>E34</option></select></label>
     <label>Modalidad<select name="modalidad"><option value="">Todas</option><option value="COMERCIAL" {% if filtros.modalidad == 'COMERCIAL' %}selected{% endif %}>Comercial</option><option value="GUBERNAMENTAL" {% if filtros.modalidad == 'GUBERNAMENTAL' %}selected{% endif %}>Gubernamental</option></select></label>
     <label>Estado<select name="estado"><option value="">Todos</option><option value="BORRADOR" {% if filtros.estado == 'BORRADOR' %}selected{% endif %}>Borrador</option><option value="EMITIDA" {% if filtros.estado == 'EMITIDA' %}selected{% endif %}>Emitida</option><option value="PENDIENTE_ANULACION" {% if filtros.estado == 'PENDIENTE_ANULACION' %}selected{% endif %}>Pendiente de anulación</option><option value="ANULADA" {% if filtros.estado == 'ANULADA' %}selected{% endif %}>Anulada</option></select></label>
-  </div><div class="ds-actions"><button class="ds-btn" type="submit">Filtrar</button><a class="ds-btn ds-btn--secondary" href="{% url 'comercial:notas_historial' %}">Limpiar</a></div></form>
+  </div><div class="ds-actions notes-filter-actions"><button class="ds-btn" type="submit">Filtrar</button><a class="ds-btn ds-btn--secondary" href="{% url 'comercial:notas_historial' %}">Limpiar</a></div></form>
   <div class="el-table-shell"><table><thead><tr><th>Fecha</th><th>Tipo</th><th>Número / NCF</th><th>Factura</th><th>Cliente</th><th>Modalidad</th><th>Estado</th><th>Total</th><th>Acciones</th></tr></thead><tbody>
   {% for x in notas %}<tr><td>{{ x.fecha|date:"d/m/Y" }}</td><td>{{ x.tipo_nota|title }} · {{ x.tipo_comprobante }}</td><td>{{ x.numero }}<br>{{ x.ncf|default:"Borrador sin e-NCF" }}</td><td>{{ x.factura.numero }}</td><td>{{ x.factura.cliente }}</td><td>{{ x.get_modalidad_display }}</td><td>{{ x.estado_consulta }}</td><td>{{ x.total }}</td><td><a class="ds-btn ds-btn--small" href="{% url 'comercial:nota_detalle' x.tipo_nota x.pk %}">Ver</a>{% if x.estado == 'BORRADOR' and x.es_electronica %} <a class="ds-btn ds-btn--small ds-btn--secondary" href="{% url 'comercial:nota_pdf_previsualizar' x.tipo_nota x.pk %}" target="_blank">Previsualizar</a>{% elif not x.es_electronica %} <a class="ds-btn ds-btn--small ds-btn--secondary" href="{% url 'comercial:nota_pdf' x.tipo_nota x.pk %}" target="_blank">PDF</a>{% endif %}</td></tr>{% empty %}<tr><td colspan="9">No existen notas para los filtros seleccionados.</td></tr>{% endfor %}
   </tbody></table></div>
