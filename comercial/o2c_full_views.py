@@ -11,6 +11,7 @@ from conduces.services import obtener_empresa_usuario
 from core.application.operation_context import OperationContext
 from comercial.models import *
 from comercial.application.o2c_full import *
+from comercial.application.invoice_finance import historial_financiero_factura, resumen_financiero_factura
 
 def _e(r):
     e=obtener_empresa_usuario(r)
@@ -25,6 +26,13 @@ def listado(request,tipo):
     e=_e(request);mapa={"reservas":ReservaComercial,"preparaciones":PreparacionPedido,"picking":TareaPicking,"packing":PackingPedido,"despachos":DespachoComercial,"conduces":ConduceComercial,"entregas":EntregaComercial,"facturas":FacturaVenta,"cxc":CuentaPorCobrar,"cobros":ReciboCobro,"factoring":CesionFactoring};m=mapa.get(tipo)
     if not m:raise PermissionDenied
     return render(request,"comercial/o2c_full/lista.html",{"empresa":e,"titulo":tipo.title(),"tipo":tipo,"items":m.objects.filter(empresa=e).order_by("-pk")[:100]})
+@login_required
+def factura_financiera(request,pk):
+    e=_e(request)
+    if not request.user.has_perm("comercial.view_facturaventa"):raise PermissionDenied
+    factura,resumen=resumen_financiero_factura(empresa=e,factura_id=pk)
+    historial,cesion=historial_financiero_factura(factura)
+    return render(request,"comercial/o2c_full/factura_financiera.html",{"empresa":e,"factura":factura,"resumen":resumen,"historial_financiero":historial,"cesion":cesion,"puede_cobrar":request.user.has_perm("comercial.registrar_cobro"),"puede_nc":request.user.has_perm("comercial.add_notacreditoventa"),"puede_nd":request.user.has_perm("comercial.add_notadebitoventa"),"puede_factoring":request.user.has_perm("comercial.gestionar_factoring_o2c")})
 @require_POST
 @login_required
 def pedido_reservar(request,pk):
