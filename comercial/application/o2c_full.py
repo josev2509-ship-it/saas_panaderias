@@ -149,10 +149,29 @@ def aplicar_cobro(*,context,recibo_id,cuenta_id,monto,monto_cuenta=None):
     anterior=c.saldo;c.saldo-=aplicado;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";c.save();AplicacionCobro.objects.create(recibo=r,cuenta=c,monto=aplicado,monto_moneda_cobro=cobrado,tasa_factura=tf,tasa_cobro=tc,diferencia_cambiaria=diferencia);MovimientoCxC.objects.create(cuenta=c,tipo="COBRO",monto=aplicado,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=r.numero);r.monto_aplicado+=cobrado;r.estado="APLICADO" if r.monto_aplicado==r.monto else "PARCIALMENTE_APLICADO";r.save();c.factura.estado="COBRADA" if c.saldo==0 else "PARCIALMENTE_COBRADA";c.factura.save();_audit(context,r,"Cobro aplicado.");_emit(context,CobroAplicado,r,f"aplicado-{c.pk}",{"cuenta_id":c.pk,"monto_cuenta":str(aplicado),"monto_cobro":str(cobrado),"tasa_factura":str(tf),"tasa_cobro":str(tc),"diferencia_cambiaria":str(diferencia)});return c
 
 @transaction.atomic
-def solicitar_factoring(*,context,cuenta_id,factor,porcentaje,monto=None):
+def solicitar_factoring(*,context,cuenta_id,factor,porcentaje=0,monto=None,modalidad_anticipo="PORCENTAJE",monto_anticipo=None,identificacion_factor="",contacto_factor="",referencia_contrato=""):
     _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_related("factura").get(pk=cuenta_id,empresa=context.empresa);cedido=Decimal(str(monto if monto is not None else c.saldo))
     if cedido<=0 or cedido>c.saldo:raise ValidationError("Monto de factoring inválido.")
-    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,porcentaje_anticipo=porcentaje,monto_cedido=cedido,moneda=c.moneda,tasa_cambio=c.factura.tasa_cambio,dimensiones=c.factura.dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+    porcentaje=Decimal(str(porcentaje or 0));anticipo=Decimal(str(monto_anticipo or 0)) if modalidad_anticipo=="MONTO_FIJO" else (cedido*porcentaje/Decimal("100")).quantize(Decimal("0.01"))
+    if modalidad_anticipo not in {"PORCENTAJE","MONTO_FIJO"} or anticipo<0 or anticipo>cedido:raise ValidationError("Anticipo de factoring inválido.")
+    porcentaje_equivalente=(anticipo/cedido*100).quantize(Decimal("0.01")) if cedido else Decimal("0")
+    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=c.factura.tasa_cambio,dimensiones=c.factura.dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+
+@transaction.atomic
+def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones=""):
+    _perm(context,"gestionar_factoring_o2c");o=CesionFactoring.objects.select_for_update().get(pk=cesion_id,empresa=context.empresa);monto=Decimal(str(monto));permitidos={"DEPOSITO","PAGO_ESTADO","LIBERACION_RESERVA","DESCUENTO_EXTERNO"}
+    if tipo not in permitidos or monto<=0:raise ValidationError("Movimiento de factoring inválido.")
+    clave=context.clave_idempotente or context.identificador_solicitud
+    existente=MovimientoFactoring.objects.filter(cesion=o,clave_idempotencia=clave).first() if clave else None
+    if existente:return existente
+    mov=MovimientoFactoring.objects.create(cesion=o,tipo=tipo,monto=monto,referencia=referencia,fecha_efectiva=fecha_efectiva or timezone.localdate(),observaciones=observaciones,clave_idempotencia=clave,creado_por=context.usuario)
+    if tipo=="DEPOSITO":o.neto_recibido+=monto
+    elif tipo=="PAGO_ESTADO":o.monto_pagado_estado+=monto;o.estado="PAGADA_ESTADO"
+    elif tipo=="LIBERACION_RESERVA":o.monto_liberado+=monto
+    else:o.descuentos_adicionales+=monto
+    o.saldo_pendiente=max(Decimal("0"),o.monto_cedido-o.monto_pagado_estado)
+    if o.monto_pagado_estado>=o.monto_cedido and o.monto_liberado>=o.retencion:o.estado="LIQUIDADA";o.liquidado_en=timezone.now()
+    o.save();_audit(context,o,f"Movimiento de factoring {tipo.lower()} registrado.");return mov
 
 def _reservar_ncf_nota(*, factura, tipo, modalidad):
     """Reserva el NCF correcto; el diseño del documento no altera su tipo fiscal."""

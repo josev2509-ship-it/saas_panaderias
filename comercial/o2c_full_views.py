@@ -45,6 +45,22 @@ def factura_cobrar(request,pk):
     return redirect("comercial:factura_financiera",pk=pk)
 @require_POST
 @login_required
+def factura_factoring(request,pk):
+    c=_c(request)
+    if not request.user.has_perm("comercial.gestionar_factoring_o2c"):raise PermissionDenied
+    cuenta=get_object_or_404(CuentaPorCobrar,empresa=c.empresa,factura_id=pk)
+    solicitar_factoring(context=c,cuenta_id=cuenta.pk,factor=request.POST["factor"],monto=request.POST["monto_cedido"],porcentaje=request.POST.get("porcentaje") or 0,modalidad_anticipo=request.POST.get("modalidad_anticipo","PORCENTAJE"),monto_anticipo=request.POST.get("monto_anticipo") or 0,identificacion_factor=request.POST.get("identificacion_factor",""),contacto_factor=request.POST.get("contacto_factor",""),referencia_contrato=request.POST.get("referencia_contrato",""))
+    return redirect("comercial:factura_financiera",pk=pk)
+@require_POST
+@login_required
+def factura_factoring_movimiento(request,pk):
+    c=_c(request)
+    if not request.user.has_perm("comercial.gestionar_factoring_o2c"):raise PermissionDenied
+    cesion=get_object_or_404(CesionFactoring,empresa=c.empresa,cuenta__factura_id=pk)
+    registrar_movimiento_factoring(context=c,cesion_id=cesion.pk,tipo=request.POST["tipo"],monto=request.POST["monto"],referencia=request.POST.get("referencia",""),fecha_efectiva=request.POST.get("fecha_efectiva") or None,observaciones=request.POST.get("observaciones",""))
+    return redirect("comercial:factura_financiera",pk=pk)
+@require_POST
+@login_required
 def pedido_reservar(request,pk):
     c=_c(request);r=crear_reserva_desde_pedido(context=c,pedido_id=pk);reservar_inventario(context=c,reserva_id=r.pk);return redirect("comercial:o2c_full_lista",tipo="reservas")
 @require_POST
