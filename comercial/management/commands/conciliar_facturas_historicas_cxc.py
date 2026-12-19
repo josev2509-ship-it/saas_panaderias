@@ -15,4 +15,7 @@ class Command(BaseCommand):
         resultados=simular_conciliacion_facturas_historicas(empresa=empresa)
         self.stdout.write("factura_id\tncf\ttotal\tsaldo_propuesto\testado\tmotivo")
         for x in resultados:self.stdout.write(f"{x.factura_id}\t{x.ncf}\t{x.total}\t{x.saldo_propuesto if x.saldo_propuesto is not None else ''}\t{x.estado}\t{x.motivo}")
-        self.stdout.write(self.style.SUCCESS(f"Simulación completada: {len(resultados)} factura(s). No se modificaron datos."))
+        estados={}
+        for x in resultados:estados[x.estado]=estados.get(x.estado,0)+1
+        self.stdout.write("Resumen: "+", ".join(f"{k}={v}" for k,v in sorted(estados.items())))
+        self.stdout.write(self.style.SUCCESS(f"Simulación completada: detectadas={len(resultados)}. No se modificaron datos."))

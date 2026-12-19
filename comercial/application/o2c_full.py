@@ -128,12 +128,13 @@ def emitir_factura(*,context,pk):
     f.estado="EMITIDA";f.save();HistorialFacturaVenta.objects.create(factura=f,estado_anterior="BORRADOR",estado_nuevo="EMITIDA",usuario=context.usuario);c=CuentaPorCobrar.objects.create(empresa=context.empresa,factura=f,cliente=f.cliente,moneda=f.moneda,fecha_emision=f.fecha,fecha_vencimiento=f.vence_el,monto_original=f.total,saldo=f.total,creado_por=context.usuario);MovimientoCxC.objects.create(cuenta=c,tipo="CARGO",monto=f.total,saldo_anterior=0,saldo_posterior=f.total,referencia=f.numero);_audit(context,f,"Factura emitida y CxC creada.");_emit(context,FacturaVentaEmitida,f,"emitida");_emit(context,CuentaPorCobrarCreada,c,"creada");return f
 
 def _aging(c,hoy=None):
+    if not c.fecha_vencimiento:return "SIN_FECHA"
     dias=((hoy or timezone.localdate())-c.fecha_vencimiento).days
     return "CORRIENTE" if dias<=0 else "1_30" if dias<=30 else "31_60" if dias<=60 else "61_90" if dias<=90 else "91_120" if dias<=120 else "MAS_120"
 @transaction.atomic
 def actualizar_aging_cuenta(*,context,cuenta_id):
     c=CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_id,empresa=context.empresa);c.bucket_aging=_aging(c)
-    if c.saldo>0 and c.fecha_vencimiento<timezone.localdate():c.estado="EN_MORA"
+    if c.saldo>0 and c.fecha_vencimiento and c.fecha_vencimiento<timezone.localdate():c.estado="EN_MORA"
     c.save();return c
 @transaction.atomic
 def registrar_cobro(*,context,cliente,moneda,monto,metodo,fecha=None,referencia="",tasa_cambio=None,dimensiones=None):
@@ -153,12 +154,14 @@ def aplicar_cobro(*,context,recibo_id,cuenta_id,monto,monto_cuenta=None):
 
 @transaction.atomic
 def solicitar_factoring(*,context,cuenta_id,factor,porcentaje=0,monto=None,modalidad_anticipo="PORCENTAJE",monto_anticipo=None,identificacion_factor="",contacto_factor="",referencia_contrato=""):
-    _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_related("factura").get(pk=cuenta_id,empresa=context.empresa);cedido=Decimal(str(monto if monto is not None else c.saldo))
+    _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_related("factura","factura_historica").get(pk=cuenta_id,empresa=context.empresa);cedido=Decimal(str(monto if monto is not None else c.saldo))
+    if not c.cliente_id or not c.moneda_id:raise ValidationError("La CxC requiere cliente y moneda confirmados antes de cederse.")
     if cedido<=0 or cedido>c.saldo:raise ValidationError("Monto de factoring inválido.")
     porcentaje=Decimal(str(porcentaje or 0));anticipo=Decimal(str(monto_anticipo or 0)) if modalidad_anticipo=="MONTO_FIJO" else (cedido*porcentaje/Decimal("100")).quantize(Decimal("0.01"))
     if modalidad_anticipo not in {"PORCENTAJE","MONTO_FIJO"} or anticipo<0 or anticipo>cedido:raise ValidationError("Anticipo de factoring inválido.")
     porcentaje_equivalente=(anticipo/cedido*100).quantize(Decimal("0.01")) if cedido else Decimal("0")
-    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=c.factura.tasa_cambio,dimensiones=c.factura.dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+    tasa=c.factura.tasa_cambio if c.factura_id else Decimal("1");dimensiones=c.factura.dimensiones if c.factura_id else {}
+    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=tasa,dimensiones=dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
 
 @transaction.atomic
 def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones=""):
@@ -252,5 +255,7 @@ def avanzar_factoring(*,context,pk,estado,monto=0):
     if permitidas.get(o.estado)!=estado:raise ValidationError("Transición de factoring inválida.")
     anterior=o.estado;o.estado=estado;o.save();HistorialFactoring.objects.create(cesion=o,estado_anterior=anterior,estado_nuevo=estado,usuario=context.usuario)
     if monto:MovimientoFactoring.objects.create(cesion=o,tipo=estado,monto=monto)
-    if estado=="CEDIDA":o.cuenta.estado="CEDIDA_FACTORING";o.cuenta.save();o.cuenta.factura.estado="CEDIDA_FACTORING";o.cuenta.factura.save()
+    if estado=="CEDIDA":
+        o.cuenta.estado="CEDIDA_FACTORING";o.cuenta.save()
+        if o.cuenta.factura_id:o.cuenta.factura.estado="CEDIDA_FACTORING";o.cuenta.factura.save()
     evento={"APROBADA":CesionFactoringAprobada,"CEDIDA":CesionFactoringCedida,"PAGADA":CesionFactoringPagada}[estado];_audit(context,o,f"Factoring {estado.lower()}.");_emit(context,evento,o,estado.lower());return o

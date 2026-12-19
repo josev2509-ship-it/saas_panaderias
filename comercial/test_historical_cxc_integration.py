@@ -3,14 +3,16 @@ from decimal import Decimal
 from io import StringIO
 
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from catalogos.models import Moneda, MonedaEmpresa
-from comercial.application.legacy_cxc import crear_cxc_factura_historica, simular_conciliacion_facturas_historicas
+from comercial.application.legacy_cxc import cancelar_cxc_factura_historica, crear_cxc_factura_historica, simular_conciliacion_facturas_historicas
 from comercial.application.o2c_full import aplicar_cobro, registrar_cobro, solicitar_factoring
+from comercial.api.cxc import estado_cuenta
 from comercial.models import Cliente, CuentaPorCobrar, FacturaVenta, NotaCreditoVenta, NotaDebitoVenta
 from conduces.models import ComprobanteFiscal, Empresa, Factura
 from core.application.operation_context import OperationContext
@@ -74,3 +76,19 @@ class HistoricalCxCIntegrationTest(TestCase):
 
     def test_12_comando_es_solo_simulacion(self):
         self.historica();salida=StringIO();call_command("conciliar_facturas_historicas_cxc",empresa=self.empresa.pk,stdout=salida);self.assertIn("No se modificaron datos",salida.getvalue());self.assertEqual(CuentaPorCobrar.objects.count(),0)
+
+    def test_13_no_inventa_vencimiento_y_api_admite_origen_historico(self):
+        self.cliente.dias_credito=0;self.cliente.save(update_fields=["dias_credito"]);f=self.historica();c,_=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);self.assertIsNone(c.fecha_vencimiento);self.assertEqual(estado_cuenta(empresa=self.empresa,cliente_id=self.cliente.pk)[0]["factura"],f.comprobante.ncf)
+
+    def test_14_factoring_historico_no_es_cobro(self):
+        f=self.historica();c,_=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);cesion=solicitar_factoring(context=OperationContext(empresa=self.empresa,usuario=self.user),cuenta_id=c.pk,factor="Factor histórico",porcentaje=80);self.assertEqual((cesion.tasa_cambio,cesion.dimensiones),(Decimal("1"),{}));c.refresh_from_db();self.assertEqual(c.saldo,Decimal("1000"));self.assertFalse(c.aplicaciones.exists())
+
+    def test_15_anulacion_historica_cancela_cxc_sin_alterar_ncf(self):
+        f=self.historica();ncf=f.comprobante.ncf;c,_=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);cancelar_cxc_factura_historica(factura_id=f.pk,usuario=self.user);c.refresh_from_db();f.refresh_from_db();self.assertEqual((c.estado,c.saldo,f.comprobante.ncf),("CANCELADA",Decimal("0"),ncf));self.assertTrue(c.movimientos.filter(tipo="REVERSO").exists())
+
+    def test_16_anulacion_con_cobro_activo_se_bloquea(self):
+        f=self.historica();c,_=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);ctx=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente="pago-activo");r=registrar_cobro(context=ctx,cliente=self.cliente,moneda=self.me,monto=100,metodo="EFECTIVO");aplicar_cobro(context=ctx,recibo_id=r.pk,cuenta_id=c.pk,monto=100)
+        with self.assertRaisesMessage(ValidationError,"reviértalos"):cancelar_cxc_factura_historica(factura_id=f.pk,usuario=self.user)
+
+    def test_17_ecf_incompleto_no_crea_cxc(self):
+        f=self.historica();f.es_electronica=True;f.encf="E310000000001";f.save(update_fields=["es_electronica","encf"]);c,creada=crear_cxc_factura_historica(factura_id=f.pk,usuario=self.user);self.assertIsNone(c);self.assertFalse(creada)

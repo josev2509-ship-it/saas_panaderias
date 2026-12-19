@@ -24,6 +24,7 @@ urlpatterns = [
     path("o2c/finanzas/facturas/<int:pk>/notas/nueva/", note_views.nota_crear, name="nota_crear"),
     path("o2c/finanzas/facturas/<int:pk>/", o2c_full_views.factura_financiera, name="factura_financiera"),
     path("o2c/finanzas/cxc/<int:pk>/", o2c_full_views.cxc_detalle, name="cxc_detalle"),
+    path("o2c/finanzas/cxc/<int:pk>/factoring/", o2c_full_views.cxc_factoring, name="cxc_factoring"),
     path("o2c/finanzas/facturas/<int:pk>/cobrar/", o2c_full_views.factura_cobrar, name="factura_cobrar"),
     path("o2c/finanzas/facturas/<int:pk>/factoring/", o2c_full_views.factura_factoring, name="factura_factoring"),
     path("o2c/finanzas/facturas/<int:pk>/factoring/movimiento/", o2c_full_views.factura_factoring_movimiento, name="factura_factoring_movimiento"),

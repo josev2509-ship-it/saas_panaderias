@@ -60,7 +60,17 @@ def cxc_detalle(request,pk):
     e=_e(request)
     if not request.user.has_perm("comercial.view_cuentaporcobrar"):raise PermissionDenied
     cuenta=get_object_or_404(CuentaPorCobrar.objects.select_related("factura","factura_historica__comprobante","cliente","moneda"),pk=pk,empresa=e)
-    return render(request,"comercial/o2c_full/cxc_detalle.html",{"empresa":e,"cuenta":cuenta,"movimientos":cuenta.movimientos.order_by("-fecha"),"aplicaciones":cuenta.aplicaciones.filter(revertida=False).select_related("recibo").order_by("-fecha"),"puede_cobrar":request.user.has_perm("comercial.registrar_cobro") and bool(cuenta.cliente_id and cuenta.moneda_id)})
+    try:cesion=cuenta.cesion_factoring
+    except CesionFactoring.DoesNotExist:cesion=None
+    return render(request,"comercial/o2c_full/cxc_detalle.html",{"empresa":e,"cuenta":cuenta,"cesion":cesion,"movimientos":cuenta.movimientos.order_by("-fecha"),"aplicaciones":cuenta.aplicaciones.filter(revertida=False).select_related("recibo").order_by("-fecha"),"puede_cobrar":request.user.has_perm("comercial.registrar_cobro") and bool(cuenta.cliente_id and cuenta.moneda_id),"puede_factoring":request.user.has_perm("comercial.gestionar_factoring_o2c") and bool(cuenta.cliente_id and cuenta.moneda_id)})
+@require_POST
+@login_required
+def cxc_factoring(request,pk):
+    c=_c(request)
+    if not request.user.has_perm("comercial.gestionar_factoring_o2c"):raise PermissionDenied
+    cuenta=get_object_or_404(CuentaPorCobrar,pk=pk,empresa=c.empresa,cliente__isnull=False,moneda__isnull=False)
+    solicitar_factoring(context=c,cuenta_id=cuenta.pk,factor=request.POST["factor"],monto=request.POST.get("monto") or cuenta.saldo,porcentaje=request.POST.get("porcentaje") or 0,referencia_contrato=request.POST.get("referencia_contrato",""))
+    return redirect("comercial:cxc_detalle",pk=cuenta.pk)
 @require_POST
 @login_required
 def factura_cobrar(request,pk):

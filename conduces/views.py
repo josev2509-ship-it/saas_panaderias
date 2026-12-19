@@ -2599,6 +2599,12 @@ def anular_factura(request, factura_id):
     )
 
     if request.method == "POST":
+        from comercial.application.legacy_cxc import cancelar_cxc_factura_historica
+        try:
+            cancelar_cxc_factura_historica(factura_id=factura.pk,usuario=request.user,request=request)
+        except ValidationError as exc:
+            messages.error(request, "; ".join(exc.messages))
+            return redirect("facturacion")
         factura.estado = "anulada"
         factura.save()
 

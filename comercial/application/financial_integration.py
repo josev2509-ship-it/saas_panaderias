@@ -83,11 +83,13 @@ def anular_factura_sin_cobros(*,context,factura_id,motivo):
 def desembolsar_factoring(*,context,cesion_id,cuenta_bancaria_id,comision=0,costo_financiero=0,retencion=0,referencia=""):
     cesion=(
         CesionFactoring.objects.select_for_update(of=("self",))
-        .select_related("cuenta__factura")
+        .select_related("cuenta__factura","cuenta__factura_historica")
         .get(pk=cesion_id,empresa=context.empresa)
     )
     if cesion.estado not in {"APROBADA","CEDIDA"}:raise ValidationError("La cesión no está aprobada para desembolso.")
-    if cesion.cuenta.factura.estado in {"ANULADA","COBRADA"} or cesion.monto_cedido>cesion.cuenta.saldo:raise ValidationError("La factura no tiene saldo elegible.")
+    documento=cesion.cuenta.documento
+    estado_invalido=(documento.estado in {"ANULADA","COBRADA"} if cesion.cuenta.factura_id else documento.estado=="anulada")
+    if estado_invalido or cesion.monto_cedido>cesion.cuenta.saldo:raise ValidationError("La factura no tiene saldo elegible.")
     comision,costo_financiero,retencion=map(Decimal,map(str,(comision,costo_financiero,retencion)));neto=cesion.monto_cedido-comision-costo_financiero-retencion
     if neto<=0:raise ValidationError("El neto de factoring debe ser positivo.")
     regla=ReglaContabilizacion.objects.get(empresa=context.empresa,evento="FACTORING",activa=True)
@@ -95,7 +97,9 @@ def desembolsar_factoring(*,context,cesion_id,cuenta_bancaria_id,comision=0,cost
     if retencion:lineas.insert(2,{"cuenta":regla.configuracion["retencion"],"debito":retencion,"dimensiones":cesion.dimensiones})
     mov=registrar_ingreso(context=context,origen_tipo="FACTORING_O2C",origen_id=cesion.pk,fecha=timezone.localdate(),monto=neto,referencia=referencia or cesion.numero,cuenta_id=cuenta_bancaria_id)
     asiento=contabilizar(context=context,origen_tipo="FACTORING",origen_id=cesion.pk,concepto=f"Desembolso factoring {cesion.numero}",lineas=lineas,moneda=cesion.moneda,tasa_cambio=cesion.tasa_cambio)
-    cesion.comision=comision;cesion.costo_financiero=costo_financiero;cesion.retencion=retencion;cesion.neto_recibido=neto;cesion.estado="DESEMBOLSADA";cesion.desembolsado_en=timezone.now();cesion.referencia_desembolso=referencia;cesion.save();cesion.cuenta.estado="CEDIDA_FACTORING";cesion.cuenta.save(update_fields=["estado"]);cesion.cuenta.factura.estado="CEDIDA_FACTORING";cesion.cuenta.factura.save(update_fields=["estado"]);_emit(context,DesembolsoFactoringRegistrado,cesion,"factoring-desembolso",{"movimiento_id":mov.id,"neto":str(neto)});_emit(context,FactoringContabilizado,cesion,"factoring-contabilizado",{"asiento_id":asiento.pk});return {"cesion_id":cesion.pk,"movimiento_id":mov.id,"asiento_id":asiento.pk,"neto":str(neto)}
+    cesion.comision=comision;cesion.costo_financiero=costo_financiero;cesion.retencion=retencion;cesion.neto_recibido=neto;cesion.estado="DESEMBOLSADA";cesion.desembolsado_en=timezone.now();cesion.referencia_desembolso=referencia;cesion.save();cesion.cuenta.estado="CEDIDA_FACTORING";cesion.cuenta.save(update_fields=["estado"])
+    if cesion.cuenta.factura_id:cesion.cuenta.factura.estado="CEDIDA_FACTORING";cesion.cuenta.factura.save(update_fields=["estado"])
+    _emit(context,DesembolsoFactoringRegistrado,cesion,"factoring-desembolso",{"movimiento_id":mov.id,"neto":str(neto)});_emit(context,FactoringContabilizado,cesion,"factoring-contabilizado",{"asiento_id":asiento.pk});return {"cesion_id":cesion.pk,"movimiento_id":mov.id,"asiento_id":asiento.pk,"neto":str(neto)}
 
 @transaction.atomic
 def revertir_cobro_integral(*,context,recibo_id,motivo):
@@ -108,5 +112,7 @@ def revertir_cobro_integral(*,context,recibo_id,motivo):
     from contabilidad.models import AsientoContable
     if AsientoContable.objects.filter(empresa=context.empresa,origen_tipo="DIFERENCIA_CAMBIARIA",origen_id=str(recibo.pk),estado="CONTABILIZADO").exists():revertir_documento(context=context,origen_tipo="DIFERENCIA_CAMBIARIA",origen_id=recibo.pk,motivo=motivo)
     for aplicacion in recibo.aplicaciones.select_for_update().filter(revertida=False):
-        cuenta=aplicacion.cuenta;anterior=cuenta.saldo;cuenta.saldo+=aplicacion.monto;cuenta.estado="PENDIENTE" if cuenta.saldo==cuenta.monto_original else "PARCIAL";cuenta.save(update_fields=["saldo","estado"]);cuenta.factura.estado="EMITIDA" if cuenta.saldo==cuenta.monto_original else "PARCIALMENTE_COBRADA";cuenta.factura.save(update_fields=["estado"]);aplicacion.revertida=True;aplicacion.save(update_fields=["revertida"]);MovimientoCxC.objects.create(cuenta=cuenta,tipo="REVERSO",monto=aplicacion.monto,saldo_anterior=anterior,saldo_posterior=cuenta.saldo,referencia=recibo.numero);_emit(context,AplicacionCobroRevertida,recibo,f"aplicacion-revertida-{aplicacion.pk}",{"aplicacion_id":aplicacion.pk,"saldo":str(cuenta.saldo)})
+        cuenta=aplicacion.cuenta;anterior=cuenta.saldo;cuenta.saldo+=aplicacion.monto;cuenta.estado="PENDIENTE" if cuenta.saldo==cuenta.monto_original else "PARCIAL";cuenta.save(update_fields=["saldo","estado"])
+        if cuenta.factura_id:cuenta.factura.estado="EMITIDA" if cuenta.saldo==cuenta.monto_original else "PARCIALMENTE_COBRADA";cuenta.factura.save(update_fields=["estado"])
+        aplicacion.revertida=True;aplicacion.save(update_fields=["revertida"]);MovimientoCxC.objects.create(cuenta=cuenta,tipo="REVERSO",monto=aplicacion.monto,saldo_anterior=anterior,saldo_posterior=cuenta.saldo,referencia=recibo.numero);_emit(context,AplicacionCobroRevertida,recibo,f"aplicacion-revertida-{aplicacion.pk}",{"aplicacion_id":aplicacion.pk,"saldo":str(cuenta.saldo)})
     anterior=recibo.estado;recibo.estado="REVERTIDO";recibo.save(update_fields=["estado"]);HistorialCobro.objects.create(recibo=recibo,estado_anterior=anterior,estado_nuevo="REVERTIDO",usuario=context.usuario);_emit(context,CobroRevertido,recibo,"cobro-revertido",{"movimiento_reverso_id":reverso_tesoreria.id,"asiento_reversion_id":reversa["asiento_reversion_id"]});return {"recibo_id":recibo.pk,"estado":"REVERTIDO","movimiento_reverso_id":reverso_tesoreria.id,**reversa}
