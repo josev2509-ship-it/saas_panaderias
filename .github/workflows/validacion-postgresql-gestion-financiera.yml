@@ -27,6 +27,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      PYTHONPATH: ${{ github.workspace }}
       DATABASE_URL: postgresql://sastre_ci:sastre_ci_password@127.0.0.1:5432/sastre_ci
       DEBUG: "1"
       SECRET_KEY: django-insecure-financial-ci-only
@@ -101,7 +102,7 @@ jobs:
         run: python .github/ci/capture_financial_ui.py
 
       - name: Publicar evidencia visual
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: gestion-financiera-escritorio-movil
@@ -127,6 +128,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
+      PYTHONPATH: ${{ github.workspace }}
       DATABASE_URL: postgresql://sastre_upgrade_ci:sastre_upgrade_password@127.0.0.1:5432/sastre_upgrade_ci
       DEBUG: "1"
       SECRET_KEY: django-insecure-upgrade-ci-only
