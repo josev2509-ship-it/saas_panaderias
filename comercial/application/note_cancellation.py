@@ -16,6 +16,8 @@ from comercial.domain.o2c_full_events import (
     NotaAnulacionSolicitada,
 )
 from comercial.models import (
+    CuentaPorCobrar,
+    FacturaVenta,
     MovimientoCxC,
     NotaCreditoVenta,
     NotaDebitoVenta,
@@ -152,7 +154,8 @@ def ejecutar_anulacion_nota(*,context,solicitud_id):
     if nota.estado!="EMITIDA":raise ValidationError("Solo se pueden anular notas emitidas.")
     if nota.ncf and solicitud.estado_fiscal!="GESTION_FISCAL_CONFIRMADA":
         raise ValidationError("La gestión fiscal debe estar confirmada antes de revertir CxC y contabilidad.")
-    cuenta=nota.factura.cuenta_cobrar
+    cuenta=CuentaPorCobrar.objects.select_for_update().get(factura_id=nota.factura_id,empresa=context.empresa)
+    factura=FacturaVenta.objects.select_for_update().get(pk=nota.factura_id,empresa=context.empresa)
     if solicitud.tipo_nota=="DEBITO" and cuenta.saldo<nota.total:
         raise ValidationError("La nota de débito tiene pagos posteriores; su reversión produciría un saldo a favor.")
 
@@ -164,9 +167,9 @@ def ejecutar_anulacion_nota(*,context,solicitud_id):
         cuenta.saldo+=nota.total
     else:
         cuenta.saldo-=nota.total;cuenta.monto_original-=nota.total
-    cuenta.estado,nota.factura.estado=_estado_documentos(cuenta)
+    cuenta.estado,factura.estado=_estado_documentos(cuenta)
     cuenta.save(update_fields=["saldo","monto_original","estado","actualizado_en"])
-    nota.factura.save(update_fields=["estado","actualizado_en"])
+    factura.save(update_fields=["estado","actualizado_en"])
     MovimientoCxC.objects.create(cuenta=cuenta,tipo="REVERSO",monto=nota.total,saldo_anterior=saldo_anterior,saldo_posterior=cuenta.saldo,referencia=f"ANUL:{nota.numero}")
     nota.estado="ANULADA";nota.save(update_fields=["estado","actualizado_en"])
     solicitud.estado="EJECUTADA";solicitud.ejecutado_por=context.usuario;solicitud.ejecutado_en=timezone.now();solicitud.asiento_reversion_id=getattr(reversa,"pk",None);solicitud.save(update_fields=["estado","ejecutado_por","ejecutado_en","asiento_reversion_id","actualizado_en"])

@@ -31,7 +31,7 @@ def resolver_cliente_historico(factura):
 
 @transaction.atomic
 def crear_cxc_factura_historica(*,factura_id,usuario=None,request=None):
-    factura=Factura.objects.select_for_update().select_related("empresa","comprobante").get(pk=factura_id)
+    factura=Factura.objects.select_for_update(of=("self",)).select_related("empresa","comprobante").get(pk=factura_id)
     existente=CuentaPorCobrar.objects.filter(factura_historica=factura).first()
     if existente:return existente,False
     if not factura_historica_fiscalmente_emitida(factura):return None,False
@@ -77,8 +77,8 @@ def simular_conciliacion_facturas_historicas(*,empresa):
 
 @transaction.atomic
 def cancelar_cxc_factura_historica(*,factura_id,usuario=None,request=None):
+    cuenta=CuentaPorCobrar.objects.select_for_update().filter(factura_historica_id=factura_id).first()
     factura=Factura.objects.select_for_update().get(pk=factura_id)
-    cuenta=CuentaPorCobrar.objects.select_for_update().filter(factura_historica=factura).first()
     if not cuenta:return None
     if cuenta.aplicaciones.filter(revertida=False).exists():raise ValidationError("La factura tiene cobros aplicados; reviértalos antes de anular.")
     if hasattr(cuenta,"cesion_factoring") and cuenta.cesion_factoring.estado not in {"RECHAZADA","CANCELADA"}:raise ValidationError("La factura tiene una cesión de factoring activa.")
