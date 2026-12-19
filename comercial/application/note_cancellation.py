@@ -150,6 +150,8 @@ def ejecutar_anulacion_nota(*,context,solicitud_id):
     nota=_nota_bloqueada(context=context,tipo=solicitud.tipo_nota,nota_id=solicitud.nota.pk)
     if nota.estado=="ANULADA":raise ValidationError("La nota ya fue anulada por otro proceso.")
     if nota.estado!="EMITIDA":raise ValidationError("Solo se pueden anular notas emitidas.")
+    if nota.ncf and solicitud.estado_fiscal!="GESTION_FISCAL_CONFIRMADA":
+        raise ValidationError("La gestión fiscal debe estar confirmada antes de revertir CxC y contabilidad.")
     cuenta=nota.factura.cuenta_cobrar
     if solicitud.tipo_nota=="DEBITO" and cuenta.saldo<nota.total:
         raise ValidationError("La nota de débito tiene pagos posteriores; su reversión produciría un saldo a favor.")

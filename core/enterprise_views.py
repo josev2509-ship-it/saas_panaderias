@@ -64,7 +64,7 @@ def module_hub(request, module):
         if es_admin_empresa(request.user, empresa):
             cards.extend([
                 ("Empresa", "Datos y preferencias de la empresa", "mi_empresa"),
-                ("Usuarios", "Accesos limitados a la empresa activa", "mi_empresa"),
+                ("Usuarios y Roles", "Accesos y roles limitados a la empresa activa", "usuarios_roles_empresa"),
                 ("Suscripción y módulos", "Estado de la cuenta empresarial", "cuenta_estado"),
             ])
         if request.user.has_perm("core.view_transaction_engine"):
