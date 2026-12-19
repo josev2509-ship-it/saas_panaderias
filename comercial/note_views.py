@@ -88,32 +88,28 @@ def _pdf_gubernamental(story, *, nota, empresa, tipo, styles, gubernamental=True
         colWidths=[1.15 * inch, 5.75 * inch],
     )
     datos_cliente.setStyle(TableStyle([("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"), ("FONTSIZE", (0, 0), (-1, -1), 8), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
-    factura = nota.factura
-    datos_documento = Table(
-        [
-            ["NÚMERO INTERNO DE NOTA:", nota.numero],
-            ["FACTURA ORIGINAL:", factura.numero],
-            ["NCF FACTURA ORIGINAL:", factura.ncf or nota.ncf_modificado or "No aplica"],
-            ["FECHA FACTURA ORIGINAL:", factura.fecha.strftime("%d/%m/%Y")],
-            ["MOTIVO DE MODIFICACIÓN:", Paragraph(escape(nota.motivo), styles["Normal"])],
-        ],
-        colWidths=[1.85 * inch, 5.05 * inch],
-    )
-    datos_documento.setStyle(TableStyle([
-        ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-    ]))
-    story.extend([
-        cabecera,
-        Spacer(1, .28 * inch),
-        datos_cliente,
-        Spacer(1, .16 * inch),
-        datos_documento,
-        Spacer(1, .32 * inch),
-    ])
+    story.extend([cabecera, Spacer(1, .28 * inch), datos_cliente])
+    if not gubernamental:
+        factura = nota.factura
+        datos_documento = Table(
+            [
+                ["NÚMERO INTERNO DE NOTA:", nota.numero],
+                ["FACTURA ORIGINAL:", factura.numero],
+                ["NCF FACTURA ORIGINAL:", factura.ncf or nota.ncf_modificado or "No aplica"],
+                ["FECHA FACTURA ORIGINAL:", factura.fecha.strftime("%d/%m/%Y")],
+                ["MOTIVO DE MODIFICACIÓN:", Paragraph(escape(nota.motivo), styles["Normal"])],
+            ],
+            colWidths=[1.85 * inch, 5.05 * inch],
+        )
+        datos_documento.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ]))
+        story.extend([Spacer(1, .16 * inch), datos_documento])
+    story.append(Spacer(1, .32 * inch))
 
     filas = [["PRODUCTO", "CANTIDAD", "PRECIO SIN ITBIS", "VALOR RD$"]]
     for detalle in nota.detalles.all():
@@ -228,7 +224,14 @@ def nota_anulacion_accion(request,pk,accion):
 def nota_pdf(request, tipo, pk):
     empresa=_empresa(request)
     if not request.user.has_perm(_permiso(tipo)):raise PermissionDenied
-    nota=_nota(empresa,tipo,pk);buffer=BytesIO();doc=SimpleDocTemplate(buffer,pagesize=letter,rightMargin=.55*inch,leftMargin=.55*inch,topMargin=.55*inch,bottomMargin=.55*inch)
+    nota=_nota(empresa,tipo,pk)
+    if nota.ncf.startswith(("E33","E34")):
+        return HttpResponse(
+            "La representación impresa e-CF no está disponible hasta completar la firma, transmisión y validación fiscal ante la DGII.",
+            status=409,
+            content_type="text/plain; charset=utf-8",
+        )
+    buffer=BytesIO();doc=SimpleDocTemplate(buffer,pagesize=letter,rightMargin=.55*inch,leftMargin=.55*inch,topMargin=.55*inch,bottomMargin=.55*inch)
     styles=getSampleStyleSheet();story=[];tradicional=nota.ncf.startswith(("B03","B04"))
     if tradicional:
         _pdf_gubernamental(story, nota=nota, empresa=empresa, tipo=tipo, styles=styles, gubernamental=nota.modalidad=="GUBERNAMENTAL")
@@ -236,8 +239,6 @@ def nota_pdf(request, tipo, pk):
         response=HttpResponse(buffer.getvalue(),content_type="application/pdf");response["Content-Disposition"]=f'attachment; filename="{nota.numero}.pdf"';return response
     encabezado=f"NOTA DE {tipo.upper()}"
     story += [Paragraph(empresa.nombre,styles["Title"]),Paragraph(encabezado,styles["Heading2"]),Spacer(1,8)]
-    if nota.ncf.startswith(("E33","E34")):
-        story += [Paragraph("<b>DOCUMENTO INTERNO - e-CF NO TRANSMITIDO NI ACEPTADO POR LA DGII</b>",styles["Normal"]),Spacer(1,8)]
     datos=[["Número",nota.numero],["NCF",nota.ncf or "No aplica"],["NCF modificado",nota.ncf_modificado or "No aplica"],["Factura original",nota.factura.numero],["Fecha",nota.fecha.strftime("%d/%m/%Y")],["Cliente",str(nota.factura.cliente)],["Modalidad",nota.get_modalidad_display()],["Motivo",nota.motivo]]
     tabla=Table(datos,colWidths=[1.45*inch,5.35*inch]);tabla.setStyle(TableStyle([("GRID",(0,0),(-1,-1),.4,colors.grey),("BACKGROUND",(0,0),(0,-1),colors.HexColor("#e8eef7")),("VALIGN",(0,0),(-1,-1),"TOP"),("FONTNAME",(0,0),(0,-1),"Helvetica-Bold"),("PADDING",(0,0),(-1,-1),6)]));story += [tabla,Spacer(1,14)]
     filas=[["Descripción","Cantidad","Precio","Exento","Gravado","ITBIS","Total"]]
