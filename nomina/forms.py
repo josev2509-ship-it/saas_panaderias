@@ -1,6 +1,8 @@
 from django import forms
+from django.core.exceptions import ValidationError
 
 from .models import ConceptoNomina, LiquidacionLaboral, NovedadNomina, PeriodoNomina, PlantillaDocumentoRRHH, PrestamoEmpleado
+from .payroll_calendar import validar_configuracion_periodo
 
 
 class TenantForm(forms.ModelForm):
@@ -20,8 +22,45 @@ class TenantForm(forms.ModelForm):
 class PeriodoForm(TenantForm):
     class Meta:
         model = PeriodoNomina
-        exclude = ("empresa", "creado_en")
-        widgets = {"desde": forms.DateInput(attrs={"type": "date"}), "hasta": forms.DateInput(attrs={"type": "date"})}
+        fields = (
+            "tipo", "naturaleza", "empleados", "desde", "hasta", "ciclo", "quincena",
+            "corte_novedades", "fecha_pago_prevista", "fecha_pago_efectiva",
+            "calendario_version",
+        )
+        widgets = {
+            "desde": forms.DateInput(attrs={"type": "date"}),
+            "hasta": forms.DateInput(attrs={"type": "date"}),
+            "ciclo": forms.DateInput(attrs={"type": "date"}),
+            "corte_novedades": forms.DateInput(attrs={"type": "date"}),
+            "fecha_pago_prevista": forms.DateInput(attrs={"type": "date"}),
+            "fecha_pago_efectiva": forms.DateInput(attrs={"type": "date"}),
+            "empleados": forms.CheckboxSelectMultiple,
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["empleados"].queryset = self.fields["empleados"].queryset.filter(
+            empresa=self.empresa, estado="ACTIVO"
+        ).order_by("apellidos", "nombres")
+        self.fields["empleados"].label = "Grupo de empleados"
+
+    def clean(self):
+        cleaned = super().clean()
+        instance = self.instance
+        for field in self.Meta.fields:
+            if field != "empleados" and field in cleaned:
+                setattr(instance, field, cleaned[field])
+        instance.empresa = self.empresa
+        try:
+            validar_configuracion_periodo(instance, empleados=cleaned.get("empleados"))
+        except ValidationError as exc:
+            if hasattr(exc, "message_dict"):
+                for field, messages in exc.message_dict.items():
+                    for message in messages:
+                        self.add_error(field if field in self.fields else None, message)
+            else:
+                self.add_error(None, exc)
+        return cleaned
 
 
 class ConceptoForm(TenantForm):

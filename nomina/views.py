@@ -23,6 +23,7 @@ from .forms import ConceptoForm, LiquidacionForm, NovedadForm, PeriodoForm, Plan
 from .loan_services import finalize_payroll_loans, loan_totals, prepare_loan
 from .labor_settlement import calculate_settlement
 from .models import ConceptoNomina, DetalleNominaEmpleado, HistorialNomina, LiquidacionLaboral, Nomina, NovedadNomina, PeriodoNomina, PlantillaDocumentoRRHH, PrestamoEmpleado
+from .payroll_engine import resumen_ciclo_quincenal
 from .services import procesar_nomina
 
 
@@ -54,6 +55,7 @@ def periodo_crear(request):
         obj = form.save(commit=False)
         obj.empresa = _e(request)
         obj.save()
+        form.save_m2m()
         _audit(request, obj, "Período de nómina creado.")
         return redirect("nomina:dashboard")
     return render(request, "rrhh/form.html", {"form": form, "titulo": "Crear período de nómina"})
@@ -80,7 +82,12 @@ def calcular(request, periodo_id):
 def detalle(request, pk):
     payroll = get_object_or_404(Nomina.objects.select_related("periodo__tipo"), empresa=_e(request), pk=pk)
     details = payroll.detalles.select_related("empleado__puesto", "empleado__departamento").order_by("empleado__apellidos")
-    return render(request, "nomina/detalle.html", {"nomina": payroll, "detalles": details})
+    return render(request, "nomina/detalle.html", {
+        "nomina": payroll,
+        "detalles": details,
+        "incidencias": payroll.incidencias_calculo.select_related("empleado").order_by("empleado__apellidos", "codigo"),
+        "resumen_quincenal": resumen_ciclo_quincenal(payroll),
+    })
 
 
 @login_required
@@ -117,6 +124,10 @@ def estado(request, pk):
     transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA", "PAGADA"}}
     if new not in transitions.get(obj.estado, set()):
         return HttpResponse("Transición no permitida.", status=400)
+    if new == "APROBADA" and obj.incidencias_calculo.filter(bloqueante=True).exists():
+        return HttpResponse(
+            "La nómina mantiene incidencias bloqueantes y no puede aprobarse.", status=409
+        )
     previous = obj.estado
     obj.estado = new
     obj.save(update_fields=["estado"])

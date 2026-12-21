@@ -1,3 +1,4 @@
+from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
 
@@ -16,10 +17,35 @@ class TipoNomina(Base):
 
 
 class PeriodoNomina(Base):
+    NATURALEZAS = [("ORDINARIA", "Ordinaria"), ("EXTRAORDINARIA", "Extraordinaria")]
+    QUINCENAS = [(1, "Primera quincena"), (2, "Segunda quincena")]
+
     tipo = models.ForeignKey(TipoNomina, on_delete=models.PROTECT)
     desde = models.DateField()
     hasta = models.DateField()
     estado = models.CharField(max_length=15, default="ABIERTO")
+    naturaleza = models.CharField(max_length=15, choices=NATURALEZAS, default="ORDINARIA")
+    ciclo = models.DateField(null=True, blank=True, help_text="Primer día del mes de devengo.")
+    quincena = models.PositiveSmallIntegerField(null=True, blank=True, choices=QUINCENAS)
+    corte_novedades = models.DateField(null=True, blank=True)
+    fecha_pago_prevista = models.DateField(null=True, blank=True)
+    fecha_pago_efectiva = models.DateField(null=True, blank=True)
+    calendario_version = models.CharField(max_length=40, blank=True)
+    empleados = models.ManyToManyField(
+        "rrhh.Empleado", blank=True, related_name="periodos_nomina_asignados",
+        help_text="Vacío incluye todos los empleados elegibles de la empresa.",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(desde__lte=models.F("hasta")), name="nomina_periodo_rango_ck"),
+            models.CheckConstraint(condition=models.Q(quincena__isnull=True) | models.Q(quincena__in=(1, 2)), name="nomina_periodo_quincena_ck"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.tipo_id and self.empresa_id and self.tipo.empresa_id != self.empresa_id:
+            raise ValidationError({"tipo": "El tipo de nómina pertenece a otra empresa."})
 
 
 class ConceptoNomina(Base):
@@ -134,6 +160,29 @@ class Nomina(Base):
     total_otros_descuentos = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     total_aportes_patronales = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     snapshot_reglas = models.JSONField(default=dict)
+    requiere_revision = models.BooleanField(default=False)
+
+
+class ReferenciaSalarioCiclo(Base):
+    """Base mensual congelada que comparten las dos quincenas ordinarias."""
+
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT, related_name="referencias_salario_nomina")
+    ciclo = models.DateField()
+    salario_mensual = models.DecimalField(max_digits=18, decimal_places=2)
+    frecuencia_salario = models.CharField(max_length=20)
+    frecuencia_pago = models.CharField(max_length=20)
+    moneda = models.CharField(max_length=3, default="DOP")
+    calendario_version = models.CharField(max_length=40)
+    regla_reparto_version = models.CharField(max_length=40)
+    contrato = models.ForeignKey("rrhh.ContratoEmpleado", on_delete=models.PROTECT, null=True, blank=True)
+    origen = models.CharField(max_length=20, default="EMPLEADO")
+    snapshot_origen = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("empresa", "empleado", "ciclo"), name="nomina_ref_salario_ciclo_uniq"),
+            models.CheckConstraint(condition=models.Q(salario_mensual__gt=0), name="nomina_ref_salario_positivo_ck"),
+        ]
 
 
 class DetalleNominaEmpleado(models.Model):
@@ -159,6 +208,21 @@ class DetalleNominaEmpleado(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("nomina", "empleado"), name="nomina_detalle_empleado_uniq")]
+
+
+class IncidenciaCalculoNomina(models.Model):
+    nomina = models.ForeignKey(Nomina, on_delete=models.CASCADE, related_name="incidencias_calculo")
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT, null=True, blank=True)
+    codigo = models.CharField(max_length=40)
+    mensaje = models.CharField(max_length=300)
+    bloqueante = models.BooleanField(default=True)
+    snapshot = models.JSONField(default=dict)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("nomina", "empleado", "codigo"), name="nomina_incidencia_calculo_uniq"),
+        ]
 
 
 class LineaDetalleNomina(models.Model):

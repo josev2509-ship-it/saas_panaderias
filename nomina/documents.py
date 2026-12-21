@@ -11,7 +11,7 @@ from reportlab.pdfgen import canvas
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from django.utils import timezone
 
-from .models import PlantillaDocumentoRRHH, ReciboNomina
+from .models import PlantillaDocumentoRRHH
 from .loan_services import loan_totals
 
 
@@ -68,7 +68,7 @@ def _styled_table(rows, widths=None, font_size=8):
 
 
 def payslip_pdf(detail):
-    snap, employee, period = detail.snapshot, detail.snapshot["employee"], detail.snapshot["period"]
+    employee, period = detail.snapshot["employee"], detail.snapshot["period"]
     template = _template(detail.nomina.empresa, "VOLANTE")
     styles = getSampleStyleSheet()
     income_rows = [["Ingresos", "Monto"], ["Salario", _money(detail.salario_periodo)], ["Horas extra", _money(detail.horas_extra)], ["Otros ingresos", _money(detail.otros_ingresos)], ["Total bruto", _money(detail.ingresos)]]
@@ -77,8 +77,13 @@ def payslip_pdf(detail):
     for line in detail.lineas.filter(snapshot__fuente="prestamo"):
         s = line.snapshot
         loan_notes.append(Paragraph(f"Préstamo empleado · Cuota {s.get('numero')}/{s.get('total')} &nbsp;&nbsp; <b>{_money(line.monto)}</b><br/>Saldo pendiente después de esta cuota: {_money(Decimal(s.get('saldo_posterior', '0')))}", styles["Normal"]))
-    story = [Paragraph(template.encabezado, styles["Normal"]) if template and template.encabezado else Spacer(1, 1), Paragraph(f"Nómina: {detail.nomina.numero} · Período: {period['desde']} a {period['hasta']}", styles["Normal"]), Paragraph(f"Empleado: {employee['nombre']} · Código: {employee['codigo']} · Cédula: {employee['identificacion']}", styles["Normal"]), Paragraph(f"Puesto: {employee['puesto']} · Ingreso: {employee['fecha_ingreso']} · Salario mensual: {_money(Decimal(employee['salario_mensual']))}", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(income_rows, [110 * mm, 55 * mm]), Spacer(1, 4 * mm), _styled_table(deduction_rows, [110 * mm, 55 * mm]), Spacer(1, 3 * mm)] + loan_notes + [Spacer(1, 5 * mm), Paragraph(f"<b>NETO A PAGAR: {_money(detail.neto)}</b>", styles["Heading2"]), Paragraph((template.pie if template else "") or "Documento privado generado desde el snapshot histórico de la nómina.", styles["Normal"])]
-    ReciboNomina.objects.update_or_create(detalle=detail, defaults={"numero": f"VOL-{detail.nomina.numero}-{employee['codigo']}", "snapshot": snap})
+    salario_origen = Decimal(employee.get("salario_origen") or employee.get("salario_mensual") or 0)
+    frecuencia_origen = employee.get("frecuencia_salario") or "No identificada"
+    frecuencia_pago = employee.get("frecuencia_pago") or "No identificada"
+    identidad_quincena = f" · Quincena {period.get('quincena')}" if period.get("quincena") else ""
+    etiqueta_salario_periodo = "Salario ordinario de esta quincena" if period.get("quincena") else "Salario ordinario del período"
+    pago_previsto = period.get("fecha_pago_prevista") or "No configurado"
+    story = [Paragraph(template.encabezado, styles["Normal"]) if template and template.encabezado else Spacer(1, 1), Paragraph(f"Nómina: {detail.nomina.numero} · Período: {period['desde']} a {period['hasta']}{identidad_quincena}", styles["Normal"]), Paragraph(f"Empleado: {employee['nombre']} · Código: {employee['codigo']} · Cédula: {employee['identificacion']}", styles["Normal"]), Paragraph(f"Puesto: {employee['puesto']} · Ingreso: {employee['fecha_ingreso']} · Salario de origen: {_money(salario_origen)} ({frecuencia_origen}) · Pago: {frecuencia_pago}", styles["Normal"]), Paragraph(f"{etiqueta_salario_periodo}: {_money(detail.salario_periodo)} · Pago previsto: {pago_previsto}", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(income_rows, [110 * mm, 55 * mm]), Spacer(1, 4 * mm), _styled_table(deduction_rows, [110 * mm, 55 * mm]), Spacer(1, 3 * mm)] + loan_notes + [Spacer(1, 5 * mm), Paragraph(f"Aportes patronales: {_money(detail.aportes)}", styles["Normal"]), Paragraph(f"<b>NETO A PAGAR: {_money(detail.neto)}</b>", styles["Heading2"]), Paragraph((template.pie if template else "") or "Documento privado generado desde el snapshot histórico de la nómina.", styles["Normal"])]
     return _build_pdf("Volante de pago", detail.nomina.empresa, story)
 
 
