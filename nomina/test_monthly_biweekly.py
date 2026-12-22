@@ -17,6 +17,7 @@ from .models import (
     Nomina,
     NovedadNomina,
     PeriodoNomina,
+    ParametroLegalNomina,
     ReciboNomina,
     ReferenciaSalarioCiclo,
     TipoNomina,
@@ -40,7 +41,31 @@ class MonthlyBiweeklyPayrollTests(TestCase):
         cls.position = Puesto.objects.create(empresa=cls.company, codigo="ANA", nombre="Analista")
         cls.center = CentroTrabajo.objects.create(empresa=cls.company, codigo="SDQ", nombre="Principal")
         cls.kind = TipoNomina.objects.create(empresa=cls.company, nombre="Quincenal ordinaria", periodicidad="QUINCENAL")
-        ensure_legal_parameters(cls.company, date(2026, 8, 31))
+        base = ensure_legal_parameters(cls.company, date(2026, 8, 31))
+        # Los escenarios de calendario 07-A que cruzan de ejercicio necesitan
+        # una versión explícita; el motor ya no prolonga silenciosamente 2026.
+        for version, year in ((3, 2027), (4, 2028)):
+            ParametroLegalNomina.objects.create(
+                empresa=cls.company,
+                nombre=f"Parámetro sintético {year}",
+                version=version,
+                vigente_desde=date(year, 1, 1),
+                vigente_hasta=date(year, 12, 31),
+                sfs_empleado=base.sfs_empleado,
+                afp_empleado=base.afp_empleado,
+                sfs_empleador=base.sfs_empleador,
+                svds_empleador=base.svds_empleador,
+                srl_fijo=base.srl_fijo,
+                srl_variable=base.srl_variable,
+                infotep_empleador=base.infotep_empleador,
+                tope_sfs=base.tope_sfs,
+                tope_svds=base.tope_svds,
+                tope_srl=base.tope_srl,
+                escala_isr=base.escala_isr,
+                procedencia="MANUAL",
+                estado_verificacion="PENDIENTE",
+                motivo="Fixture sintético de regresión de calendario; no es una norma oficial.",
+            )
 
     def setUp(self):
         self.client.force_login(self.user)

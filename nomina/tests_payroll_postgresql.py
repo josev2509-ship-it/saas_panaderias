@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 from threading import Barrier
 from unittest import SkipTest
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.db import connection, connections
@@ -11,7 +12,22 @@ from django.test import TransactionTestCase
 from conduces.models import Empresa
 from rrhh.models import CentroTrabajo, Departamento, Empleado, Puesto
 
-from .models import PeriodoNomina, ReferenciaSalarioCiclo, TipoNomina
+from .loan_services import prepare_loan, provision_payroll_loans
+from .models import (
+    AsignacionConceptoEmpleado,
+    ConceptoNomina,
+    ConsultaParametroOficial,
+    CuotaPrestamoEmpleado,
+    Nomina,
+    ObligacionMensualNomina,
+    PeriodoNomina,
+    PrestamoEmpleado,
+    PropuestaParametroOficial,
+    ReferenciaSalarioCiclo,
+    TipoNomina,
+)
+from .official_parameters import apply_official_update
+from .parameter_catalog import content_hash
 from .payroll_engine import _canonical_concepts, ensure_legal_parameters, process_payroll
 
 
@@ -25,8 +41,8 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
             raise SkipTest("Requiere una base PostgreSQL aislada.")
 
     def setUp(self):
-        user = User.objects.create_user("payroll-pg")
-        self.company = Empresa.objects.create(usuario=user, nombre="Payroll PG", modulo_nomina=True)
+        self.user = User.objects.create_user("payroll-pg")
+        self.company = Empresa.objects.create(usuario=self.user, nombre="Payroll PG", modulo_nomina=True)
         department = Departamento.objects.create(empresa=self.company, codigo="ADM", nombre="Administración")
         position = Puesto.objects.create(empresa=self.company, codigo="ANA", nombre="Analista")
         center = CentroTrabajo.objects.create(empresa=self.company, codigo="SDQ", nombre="Principal")
@@ -88,3 +104,89 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
+
+    def test_q1_y_q2_concurrentes_share_one_monthly_obligation(self):
+        concept = ConceptoNomina.objects.create(
+            empresa=self.company, codigo="PG-DESC", nombre="Descuento mensual", tipo="DEDUCCION"
+        )
+        assignment = AsignacionConceptoEmpleado.objects.create(
+            empresa=self.company, empleado=self.employee, concepto=concept,
+            metodo_calculo="FIJO", base_calculo="IMPORTE_EXPLICITO", unidad="MENSUAL",
+            distribucion="AMBAS", importe=Decimal("100.01"), vigente_desde=date(2026, 8, 1),
+            fundamento="Fixture PostgreSQL",
+        )
+        barrier = Barrier(2)
+
+        def run(index):
+            connections.close_all()
+            try:
+                barrier.wait()
+                return process_payroll(empresa=self.company, periodo=self.periods[index]).pk
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            list(executor.map(run, (0, 1)))
+        obligation = ObligacionMensualNomina.objects.get(asignacion=assignment)
+        self.assertEqual((obligation.programado_q1, obligation.programado_q2), (Decimal("50.01"), Decimal("50.00")))
+        self.assertEqual(obligation.aplicaciones.count(), 2)
+
+    def test_two_batches_cannot_reserve_same_loan_period(self):
+        loan = PrestamoEmpleado(
+            empresa=self.company, empleado=self.employee, principal=Decimal("90"), saldo=0,
+            cuotas=3, monto_cuota=0, estado="ACTIVO",
+        )
+        prepare_loan(loan, usuario=self.user)
+        kind = TipoNomina.objects.create(empresa=self.company, nombre="Lote paralelo", periodicidad="QUINCENAL")
+        second_period = PeriodoNomina.objects.create(
+            empresa=self.company, tipo=kind, desde=self.periods[0].desde, hasta=self.periods[0].hasta,
+            ciclo=self.periods[0].ciclo, quincena=1, corte_novedades=self.periods[0].hasta,
+            fecha_pago_prevista=self.periods[0].hasta, calendario_version="PG-SINTETICO-V1",
+        )
+        payrolls = (
+            Nomina.objects.create(empresa=self.company, periodo=self.periods[0], numero="PG-A"),
+            Nomina.objects.create(empresa=self.company, periodo=second_period, numero="PG-B"),
+        )
+        barrier = Barrier(2)
+
+        def run(index):
+            connections.close_all()
+            try:
+                barrier.wait()
+                total, _ = provision_payroll_loans(payroll=payrolls[index], employee=self.employee)
+                return total
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            totals = list(executor.map(run, (0, 1)))
+        self.assertEqual(sorted(totals), [Decimal("0.00"), Decimal("30.00")])
+        self.assertEqual(CuotaPrestamoEmpleado.objects.filter(prestamo=loan).count(), 1)
+
+    @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 8, 30))
+    def test_same_official_proposal_is_adopted_once_concurrently(self, _localdate):
+        current = ensure_legal_parameters(self.company, date(2026, 8, 30))
+        consultation = ConsultaParametroOficial.objects.create(
+            empresa=self.company, iniciada_por=self.user, estado="OK", version_base=current.version
+        )
+        PropuestaParametroOficial.objects.create(
+            consulta=consultation, fuente="TSS", documento="Fixture PG",
+            fuente_url="https://www.tss.gob.do/preguntas-frecuentes/", vigente_desde=date(2026, 8, 31),
+            payload={"tope_sfs": "233000.00"}, contenido_hash=content_hash({"tope_sfs": "233000.00"}),
+            evidencia_hash="b" * 64, estado="PENDIENTE",
+        )
+        barrier = Barrier(2)
+
+        def run(_index):
+            connections.close_all()
+            try:
+                barrier.wait()
+                return apply_official_update(
+                    empresa=self.company, consultation=consultation, usuario=self.user
+                ).pk
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            ids = list(executor.map(run, (0, 1)))
+        self.assertEqual(ids[0], ids[1])
