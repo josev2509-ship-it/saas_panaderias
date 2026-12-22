@@ -39,7 +39,7 @@ from .models import (
 )
 from .official_parameters import apply_official_update, parse_dgii, parse_tss, search_official_updates
 from .parameter_catalog import content_hash, ensure_offline_catalog
-from .payroll_engine import ensure_legal_parameters, process_payroll
+from .payroll_engine import calculate_isr_annual, ensure_legal_parameters, process_payroll
 from .regalia_services import calculate_regalia
 
 
@@ -316,9 +316,21 @@ class Payroll07BTests(TestCase):
 
     def test_official_adapters_require_complete_recognized_tables(self):
         self.assertEqual(parse_tss(TSS_FIXTURE)["payload"]["tope_sfs"], "232230.00")
-        self.assertEqual(len(parse_dgii(DGII_FIXTURE)["payload"]["escala_isr"]), 4)
+        dgii = parse_dgii(DGII_FIXTURE)
+        self.assertEqual(len(dgii["payload"]["escala_isr"]), 4)
+        self.assertTrue(dgii["requiere_revision"])
+        self.assertEqual(dgii["payload"]["escala_isr"][0]["hasta"], "416220.00")
+        self.assertEqual(dgii["payload"]["escala_isr"][1]["hasta"], "624329.00")
         with self.assertRaises(ValidationError):
             parse_tss(b"<html>92,892.00</html>")
+
+    def test_dgii_boundaries_do_not_overlap_or_create_a_cent_gap(self):
+        scale = parse_dgii(DGII_FIXTURE)["payload"]["escala_isr"]
+        self.assertEqual(calculate_isr_annual(Decimal("416220.00"), scale), Decimal("0.00"))
+        self.assertEqual(calculate_isr_annual(Decimal("416220.01"), scale), Decimal("0.00"))
+        self.assertEqual(calculate_isr_annual(Decimal("416220.02"), scale), Decimal("0.00"))
+        self.assertEqual(calculate_isr_annual(Decimal("624329.00"), scale), Decimal("31216.35"))
+        self.assertEqual(calculate_isr_annual(Decimal("624329.01"), scale), Decimal("31216.00"))
 
     @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 12, 21))
     def test_successful_official_check_without_changes_is_recorded(self, _localdate):
@@ -326,7 +338,11 @@ class Payroll07BTests(TestCase):
             return TSS_FIXTURE if "tss" in url else DGII_FIXTURE
         consultation = search_official_updates(empresa=self.company, usuario=self.user, fetcher=fetcher)
         self.assertEqual(consultation.estado, "OK")
-        self.assertEqual(set(consultation.propuestas.values_list("estado", flat=True)), {"SIN_CAMBIOS"})
+        self.assertEqual(
+            set(consultation.propuestas.values_list("estado", flat=True)),
+            {"SIN_CAMBIOS", "CONFLICTO"},
+        )
+        self.assertIn(".01", consultation.propuestas.get(fuente="DGII").mensaje)
 
     @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 12, 21))
     def test_official_update_creates_one_version_and_repeated_apply_is_idempotent(self, _localdate):

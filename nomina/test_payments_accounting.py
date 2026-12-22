@@ -1,0 +1,571 @@
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from catalogos.models import Moneda, MonedaEmpresa
+from conduces.models import Empresa
+from contabilidad.models import (
+    AsientoContable,
+    CuentaContable,
+    DiarioContable,
+    LineaAsientoContable,
+    PeriodoContable,
+    PlanCuenta,
+    ReglaContabilizacion,
+)
+from core.application.operation_context import OperationContext
+from documentos.models import Documento
+from rrhh.models import CentroTrabajo, Departamento, Empleado, Puesto
+from tesoreria.models import (
+    Caja,
+    ConciliacionBancaria,
+    CuentaBancariaEmpresa,
+    ImportacionExtractoBancario,
+    LineaExtractoBancario,
+    MovimientoTesoreria,
+)
+
+from .models import (
+    ConceptoNomina,
+    DetalleNominaEmpleado,
+    HistorialPagoNomina,
+    Nomina,
+    ObligacionPagoNomina,
+    PagoNomina,
+    PeriodoNomina,
+    ReciboNomina,
+    RegaliaPascual,
+    TipoNomina,
+    LineaDetalleNomina,
+)
+from .payment_services import (
+    archive_approved_payslip,
+    check_internal_consistency,
+    ensure_payroll_obligation,
+    ensure_regalia_obligation,
+    generate_payment_document,
+    recognize_obligation,
+    reconcile_payment,
+    register_payment,
+    reverse_payment,
+    unreconcile_payment,
+)
+
+
+class PayrollPaymentsAccountingTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_superuser("payroll-finance", "payroll@example.test", "test")
+        cls.company = Empresa.objects.create(
+            usuario=cls.user, nombre="Pagos Nómina Sintética", rnc="101070071", modulo_nomina=True
+        )
+        department = Departamento.objects.create(empresa=cls.company, codigo="FIN", nombre="Finanzas")
+        position = Puesto.objects.create(empresa=cls.company, codigo="ANA", nombre="Analista")
+        center = CentroTrabajo.objects.create(empresa=cls.company, codigo="SDQ", nombre="Principal")
+        cls.employee = Empleado.objects.create(
+            empresa=cls.company, codigo="EMP-000001", nombres="Ada", apellidos="Prueba",
+            identificacion="00100000001", puesto=position, departamento=department, centro=center,
+            fecha_ingreso=date(2024, 1, 1), salario=Decimal("20000.00"),
+        )
+        payroll_type = TipoNomina.objects.create(
+            empresa=cls.company, nombre="Mensual", periodicidad="MENSUAL"
+        )
+        period = PeriodoNomina.objects.create(
+            empresa=cls.company, tipo=payroll_type, desde=date(2026, 12, 1),
+            hasta=date(2026, 12, 31), estado="CERRADO",
+        )
+        cls.payroll = Nomina.objects.create(
+            empresa=cls.company, numero="NOM-2026-12", periodo=period, estado="APROBADA",
+            total_ingresos=Decimal("10000.00"), total_deducciones=Decimal("1000.00"),
+            total_neto=Decimal("9000.00"), total_aportes_patronales=Decimal("2000.00"),
+        )
+        cls.detail = DetalleNominaEmpleado.objects.create(
+            nomina=cls.payroll, empleado=cls.employee, ingresos=Decimal("10000.00"),
+            deducciones=Decimal("1000.00"), aportes=Decimal("2000.00"), neto=Decimal("9000.00"),
+            salario_periodo=Decimal("10000.00"), afp_empleado=Decimal("300.00"),
+            sfs_empleado=Decimal("300.00"), isr=Decimal("200.00"),
+            otros_descuentos=Decimal("200.00"), snapshot={
+                "employee": {
+                    "nombre": "Ada Prueba", "codigo": "EMP-000001", "identificacion": "00100000001",
+                    "puesto": "Analista", "fecha_ingreso": "2024-01-01", "salario_origen": "20000.00",
+                    "salario_mensual": "20000.00", "frecuencia_salario": "MENSUAL",
+                    "frecuencia_pago": "MENSUAL",
+                },
+                "period": {"desde": "2026-12-01", "hasta": "2026-12-31", "quincena": None,
+                           "fecha_pago_prevista": "2026-12-31"},
+                "salary_distribution": {"regla_reparto_version": "TEST"},
+            },
+        )
+        currency = Moneda.objects.create(codigo="DOP", nombre="Peso dominicano", simbolo="RD$")
+        cls.currency = MonedaEmpresa.objects.create(
+            empresa=cls.company, moneda=currency, activa=True, es_base=True
+        )
+        cls.bank = CuentaBancariaEmpresa.objects.create(
+            empresa=cls.company, banco="Banco CI", numero_enmascarado="***1234",
+            moneda=cls.currency, saldo=Decimal("100000.00"), activa=True,
+        )
+        cls.cash = Caja.objects.create(
+            empresa=cls.company, codigo="CAJA", nombre="Caja CI", moneda=cls.currency,
+            saldo=Decimal("100000.00"),
+        )
+        cls.plan = PlanCuenta.objects.create(
+            empresa=cls.company, codigo="PC", nombre="Plan CI", creado_por=cls.user
+        )
+        accounts = (
+            ("5101", "Gasto salarios", "GASTO", "DEBITO"),
+            ("5102", "Gasto aportes", "GASTO", "DEBITO"),
+            ("5103", "Gasto regalía", "GASTO", "DEBITO"),
+            ("2101", "Neto por pagar", "PASIVO", "CREDITO"),
+            ("2102", "Deducciones por pagar", "PASIVO", "CREDITO"),
+            ("2103", "Aportes por pagar", "PASIVO", "CREDITO"),
+            ("2104", "Regalía por pagar", "PASIVO", "CREDITO"),
+            ("1101", "Banco", "ACTIVO", "DEBITO"),
+            ("1102", "Préstamos empleados", "ACTIVO", "DEBITO"),
+        )
+        for code, name, kind, nature in accounts:
+            CuentaContable.objects.create(
+                empresa=cls.company, plan=cls.plan, codigo=code, nombre=name, tipo=kind,
+                naturaleza=nature, creado_por=cls.user,
+            )
+        PeriodoContable.objects.create(
+            empresa=cls.company, anio=2026, mes=12, fecha_inicio=date(2026, 12, 1),
+            fecha_fin=date(2026, 12, 31), estado="ABIERTO", creado_por=cls.user,
+        )
+        DiarioContable.objects.create(
+            empresa=cls.company, codigo="GENERAL", nombre="General", activo=True,
+            creado_por=cls.user,
+        )
+        ReglaContabilizacion.objects.create(
+            empresa=cls.company, evento="NOMINA_RECONOCIMIENTO", version=1, activa=True,
+            configuracion={
+                "gasto_salarios": "5101", "gasto_aportes": "5102", "pasivo_neto": "2101",
+                "pasivo_deducciones": "2102", "pasivo_aportes": "2103",
+            }, creado_por=cls.user,
+        )
+        ReglaContabilizacion.objects.create(
+            empresa=cls.company, evento="REGALIA_RECONOCIMIENTO", version=1, activa=True,
+            configuracion={"gasto_regalia": "5103", "pasivo_regalia": "2104"},
+            creado_por=cls.user,
+        )
+        ReglaContabilizacion.objects.create(
+            empresa=cls.company, evento="PAGO_NOMINA", version=1, activa=True,
+            configuracion={"debito": "2101", "credito": "1101"}, creado_por=cls.user,
+        )
+
+    def setUp(self):
+        self.context = OperationContext(empresa=self.company, usuario=self.user, origen="test")
+
+    def obligation(self):
+        obligation = ensure_payroll_obligation(context=self.context, detail=self.detail)
+        return recognize_obligation(context=self.context, obligation=obligation)
+
+    def test_recognition_separates_gross_deductions_net_and_contributions(self):
+        obligation = self.obligation()
+        entry = AsientoContable.objects.get(pk=obligation.asiento_reconocimiento_id)
+        self.assertEqual(entry.total_debito, Decimal("12000.00"))
+        self.assertEqual(entry.total_credito, Decimal("12000.00"))
+        values = {line.cuenta.codigo: (line.debito, line.credito) for line in entry.lineas.all()}
+        self.assertEqual(values["5101"], (Decimal("10000.00"), Decimal("0.00")))
+        self.assertEqual(values["2101"], (Decimal("0.00"), Decimal("9000.00")))
+        self.assertEqual(values["2102"], (Decimal("0.00"), Decimal("1000.00")))
+        self.assertEqual(values["5102"], (Decimal("2000.00"), Decimal("0.00")))
+        self.assertEqual(values["2103"], (Decimal("0.00"), Decimal("2000.00")))
+        self.assertEqual(recognize_obligation(context=self.context, obligation=obligation).asiento_reconocimiento_id, entry.pk)
+
+    def test_deduction_concept_uses_configured_counterparty_without_new_expense(self):
+        concept = ConceptoNomina.objects.create(
+            empresa=self.company, codigo="PRESTAMO", nombre="Recuperación préstamo",
+            tipo="DEDUCCION", origen="PRESTAMO",
+        )
+        LineaDetalleNomina.objects.create(
+            detalle=self.detail, concepto=concept, monto=Decimal("1000.00"),
+            snapshot={"fuente": "prestamo", "cuota_id": 1},
+        )
+        rule = ReglaContabilizacion.objects.get(
+            empresa=self.company, evento="NOMINA_RECONOCIMIENTO"
+        )
+        rule.configuracion = {**rule.configuracion, "pasivos_conceptos": {"PRESTAMO": "1102"}}
+        rule.save(update_fields=("configuracion",))
+        obligation = self.obligation()
+        entry = AsientoContable.objects.get(pk=obligation.asiento_reconocimiento_id)
+        loan_line = entry.lineas.get(cuenta__codigo="1102")
+        self.assertEqual(loan_line.credito, Decimal("1000.00"))
+        self.assertFalse(entry.lineas.filter(cuenta__codigo="2102").exists())
+        self.assertEqual(entry.total_debito, Decimal("12000.00"))
+
+    def test_missing_account_mapping_blocks_payment_without_partial_accounting(self):
+        ReglaContabilizacion.objects.filter(
+            empresa=self.company, evento="NOMINA_RECONOCIMIENTO"
+        ).update(configuracion={"gasto_salarios": "5101"})
+        obligation = ensure_payroll_obligation(context=self.context, detail=self.detail)
+        recognize_obligation(context=self.context, obligation=obligation)
+        obligation.refresh_from_db()
+        self.assertIsNone(obligation.asiento_reconocimiento_id)
+        self.assertIsNone(obligation.reconocida_en)
+        self.assertIn("incompleta", obligation.incidencia)
+        self.assertFalse(AsientoContable.objects.filter(
+            empresa=self.company, origen_tipo="NOMINA_RECONOCIMIENTO"
+        ).exists())
+        with self.assertRaisesMessage(ValidationError, "incompleta"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="blocked-mapping", account=self.bank,
+            )
+
+    def test_closed_accounting_period_blocks_recognition_without_partial_entry(self):
+        PeriodoContable.objects.filter(empresa=self.company, anio=2026, mes=12).update(estado="CERRADO")
+        obligation = ensure_payroll_obligation(context=self.context, detail=self.detail)
+        recognize_obligation(context=self.context, obligation=obligation)
+        obligation.refresh_from_db()
+        self.assertIn("periodo contable abierto", obligation.incidencia)
+        self.assertIsNone(obligation.asiento_reconocimiento_id)
+        self.assertFalse(AsientoContable.objects.filter(
+            empresa=self.company, origen_tipo="NOMINA_RECONOCIMIENTO"
+        ).exists())
+
+    def test_partial_full_idempotency_payload_conflict_and_overpayment(self):
+        obligation = self.obligation()
+        first = register_payment(
+            context=self.context, obligation=obligation, amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="payroll-1", account=self.bank,
+        )
+        same = register_payment(
+            context=self.context, obligation=obligation, amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="payroll-1", account=self.bank,
+        )
+        self.assertEqual(first.pk, same.pk)
+        with self.assertRaisesMessage(ValidationError, "contenido diferente"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="3000", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="payroll-1", account=self.bank,
+            )
+        with self.assertRaisesMessage(ValidationError, "excede"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="5000.01",
+                date=date(2026, 12, 21), method="TRANSFERENCIA",
+                idempotency_key="payroll-overpay", account=self.bank,
+            )
+        self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 1)
+        second = register_payment(
+            context=self.context, obligation=obligation, amount="5000", date=date(2026, 12, 21),
+            method="TRANSFERENCIA", idempotency_key="payroll-2", account=self.bank,
+        )
+        obligation.refresh_from_db()
+        self.assertEqual(obligation.estado, "PAGADA")
+        self.assertEqual(obligation.importe_pagado, Decimal("9000.00"))
+        self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 2)
+        self.assertNotEqual(first.movimiento_tesoreria_id, second.movimiento_tesoreria_id)
+        self.assertTrue(check_internal_consistency(obligation)["cuadra"])
+
+    def test_existing_treasury_movement_is_associated_without_duplicate_egress(self):
+        obligation = self.obligation()
+        movement = MovimientoTesoreria.objects.create(
+            empresa=self.company, cuenta=self.bank, tipo="EGRESO", fecha=date(2026, 12, 20),
+            monto=Decimal("9000.00"), referencia="BANCO:EXISTENTE",
+        )
+        prior = AsientoContable.objects.create(
+            empresa=self.company, numero="ASI-MOV", periodo=PeriodoContable.objects.get(
+                empresa=self.company, anio=2026, mes=12
+            ), diario=DiarioContable.objects.get(empresa=self.company, codigo="GENERAL"),
+            fecha=date(2026, 12, 20), concepto="Movimiento ya contabilizado", moneda=self.currency,
+            estado="CONTABILIZADO", origen_tipo="MOVIMIENTO_TESORERIA", origen_id=str(movement.pk),
+            clave_idempotencia="movement-existing-accounting", total_debito=Decimal("9000.00"),
+            total_credito=Decimal("9000.00"), creado_por=self.user,
+        )
+        before = MovimientoTesoreria.objects.count()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="9000", date=date(2026, 12, 20),
+            method="MOVIMIENTO_EXISTENTE", idempotency_key="existing-1", existing_movement=movement,
+        )
+        self.assertEqual(MovimientoTesoreria.objects.count(), before)
+        self.assertEqual(payment.movimiento_tesoreria_id, movement.pk)
+        self.assertEqual(payment.aplicacion_movimiento.origen, "EXISTENTE")
+        self.assertEqual(payment.asiento_pago_id, prior.pk)
+        self.assertFalse(AsientoContable.objects.filter(
+            empresa=self.company, origen_tipo="PAGO_NOMINA", origen_id=str(payment.pk)
+        ).exists())
+
+    def test_reversal_is_compensatory_idempotent_and_preserves_original(self):
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="reverse-1", account=self.bank,
+        )
+        original_movement = payment.movimiento_tesoreria_id
+        reverse_payment(context=self.context, payment=payment, reason="Transferencia bancaria rechazada")
+        reverse_payment(context=self.context, payment=payment, reason="Misma solicitud repetida")
+        payment.refresh_from_db()
+        obligation.refresh_from_db()
+        self.assertEqual(payment.estado, "REVERSADO")
+        self.assertTrue(MovimientoTesoreria.objects.filter(pk=original_movement, tipo="EGRESO").exists())
+        self.assertEqual(MovimientoTesoreria.objects.filter(referencia=f"REVERSO_EGRESO:PAGO_NOMINA:{payment.pk}").count(), 1)
+        self.assertEqual(obligation.importe_pagado, Decimal("0.00"))
+        self.assertEqual(HistorialPagoNomina.objects.filter(pago=payment, evento="REVERSADO").count(), 1)
+
+    def test_reconciled_payment_cannot_be_reversed_and_amount_does_not_change_on_read(self):
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="reconciled-1", account=self.bank,
+        )
+        payment.movimiento_tesoreria.conciliado = True
+        payment.movimiento_tesoreria.save(update_fields=("conciliado",))
+        with self.assertRaisesMessage(ValidationError, "antes de revertir"):
+            reverse_payment(context=self.context, payment=payment, reason="No debe proceder")
+        obligation.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(obligation.importe_pagado, Decimal("4000.00"))
+        self.assertEqual(payment.estado, "EFECTIVO")
+
+    def test_reconciliation_and_unreconciliation_do_not_change_payment_amounts(self):
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="conciliation-1", account=self.bank,
+        )
+        imported = ImportacionExtractoBancario.objects.create(
+            empresa=self.company, cuenta=self.bank, nombre_archivo="extracto-sintetico.csv",
+            formato="CSV", huella="a" * 64, estado="CONFIRMADA", mapeo={},
+            confirmado_por=self.user, confirmado_en=timezone.now(),
+        )
+        line = LineaExtractoBancario.objects.create(
+            importacion=imported, numero=1, fecha=date(2026, 12, 20),
+            descripcion="Pago nómina", referencia="PG-1", monto=Decimal("-4000.00"),
+            huella="b" * 64,
+        )
+        reconciliation = ConciliacionBancaria.objects.create(
+            empresa=self.company, cuenta=self.bank, desde=date(2026, 12, 1),
+            hasta=date(2026, 12, 31), saldo_banco=self.bank.saldo,
+            saldo_libros=self.bank.saldo, estado="BORRADOR",
+        )
+        reconcile_payment(
+            context=self.context, payment=payment, reconciliation=reconciliation,
+            statement_line_id=line.pk,
+        )
+        payment.refresh_from_db()
+        self.assertTrue(payment.movimiento_tesoreria.conciliado)
+        unreconcile_payment(
+            context=self.context, payment=payment, statement_line_id=line.pk,
+            reason="Corrección sintética del extracto",
+        )
+        payment.movimiento_tesoreria.refresh_from_db()
+        obligation.refresh_from_db()
+        self.assertFalse(payment.movimiento_tesoreria.conciliado)
+        self.assertEqual(obligation.importe_pagado, Decimal("4000.00"))
+        self.assertEqual(PagoNomina.objects.get(pk=payment.pk).monto, Decimal("4000.00"))
+
+    def test_regalia_partial_full_payment_and_reversal(self):
+        regalia = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
+            estado="PENDIENTE_PAGO", total_base=Decimal("360000.00"),
+            duodecima=Decimal("30000.00"), total_reconocido=Decimal("30000.00"),
+            aprobado_por=self.user, aprobado_en=timezone.now(),
+        )
+        obligation = ensure_regalia_obligation(context=self.context, regalia=regalia)
+        recognize_obligation(context=self.context, obligation=obligation)
+        register_payment(
+            context=self.context, obligation=obligation, amount="10000", date=date(2026, 12, 20),
+            method="EFECTIVO", idempotency_key="regalia-1", cash=self.cash,
+        )
+        final = register_payment(
+            context=self.context, obligation=obligation, amount="20000", date=date(2026, 12, 21),
+            method="TRANSFERENCIA", idempotency_key="regalia-2", account=self.bank,
+        )
+        regalia.refresh_from_db()
+        self.assertEqual((regalia.estado, regalia.total_pagado), ("PAGADA", Decimal("30000.00")))
+        reverse_payment(context=self.context, payment=final, reason="Reversión documentada de prueba")
+        regalia.refresh_from_db()
+        self.assertEqual((regalia.estado, regalia.total_pagado), ("PENDIENTE_PAGO", Decimal("10000.00")))
+
+    def test_regalia_adjusted_below_paid_is_visible_as_excess_not_new_debt(self):
+        regalia = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
+            estado="PAGADA", total_base=Decimal("360000.00"), duodecima=Decimal("30000.00"),
+            total_reconocido=Decimal("30000.00"), total_pagado=Decimal("30000.00"),
+            aprobado_por=self.user, aprobado_en=timezone.now(),
+        )
+        obligation = ensure_regalia_obligation(context=self.context, regalia=regalia)
+        obligation.importe_reconocido = Decimal("25000.00")
+        obligation.importe_pagado = Decimal("30000.00")
+        obligation.save(update_fields=("importe_reconocido", "importe_pagado"))
+        ensure_regalia_obligation(context=self.context, regalia=regalia)
+        obligation.refresh_from_db()
+        self.assertEqual(obligation.estado, "EXCESO")
+        self.assertEqual(obligation.saldo_pendiente, Decimal("-5000.00"))
+        self.assertIn("exceden", obligation.incidencia)
+        self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 0)
+
+    def test_regalia_existing_provision_only_recognizes_the_difference(self):
+        regalia = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
+            estado="PENDIENTE_PAGO", total_base=Decimal("360000.00"),
+            duodecima=Decimal("30000.00"), total_reconocido=Decimal("30000.00"),
+            aprobado_por=self.user, aprobado_en=timezone.now(),
+        )
+        period = PeriodoContable.objects.get(empresa=self.company, anio=2026, mes=12)
+        diary = DiarioContable.objects.get(empresa=self.company, codigo="GENERAL")
+        expense = CuentaContable.objects.get(empresa=self.company, codigo="5103")
+        liability = CuentaContable.objects.get(empresa=self.company, codigo="2104")
+        provision = AsientoContable.objects.create(
+            empresa=self.company, numero="ASI-PROV", periodo=period, diario=diary,
+            fecha=date(2026, 12, 1), concepto="Provisión regalía", moneda=self.currency,
+            estado="CONTABILIZADO", origen_tipo="PROVISION_REGALIA",
+            origen_id=f"{self.employee.pk}:2026", clave_idempotencia="provision-regalia-test",
+            total_debito=Decimal("24000.00"), total_credito=Decimal("24000.00"), creado_por=self.user,
+        )
+        LineaAsientoContable.objects.create(
+            asiento=provision, cuenta=expense, debito=Decimal("24000.00"), credito=0
+        )
+        LineaAsientoContable.objects.create(
+            asiento=provision, cuenta=liability, debito=0, credito=Decimal("24000.00")
+        )
+        obligation = ensure_regalia_obligation(context=self.context, regalia=regalia)
+        recognize_obligation(context=self.context, obligation=obligation)
+        obligation.refresh_from_db()
+        entry = AsientoContable.objects.get(pk=obligation.asiento_reconocimiento_id)
+        self.assertEqual(obligation.provision_reconocida, Decimal("24000.00"))
+        self.assertEqual(obligation.diferencia_reconocida, Decimal("6000.00"))
+        self.assertEqual(entry.total_debito, Decimal("6000.00"))
+
+    def test_payroll_and_regalia_origins_remain_distinct_even_with_numeric_ids(self):
+        payroll_obligation = self.obligation()
+        regalia = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
+            estado="PENDIENTE_PAGO", total_base=Decimal("360000.00"),
+            duodecima=Decimal("30000.00"), total_reconocido=Decimal("30000.00"),
+            aprobado_por=self.user, aprobado_en=timezone.now(),
+        )
+        regalia_obligation = ensure_regalia_obligation(context=self.context, regalia=regalia)
+        self.assertEqual(self.detail.pk, regalia.pk)
+        self.assertEqual(payroll_obligation.origen_tipo, "NOMINA")
+        self.assertEqual(regalia_obligation.origen_tipo, "REGALIA")
+        self.assertEqual(payroll_obligation.detalle_nomina_id, self.detail.pk)
+        self.assertEqual(regalia_obligation.regalia_id, regalia.pk)
+        self.assertNotEqual(payroll_obligation.pk, regalia_obligation.pk)
+
+    def test_closed_payroll_is_not_paid_and_legacy_paid_is_blocked(self):
+        self.client.force_login(self.user)
+        response = self.client.post(reverse("nomina:estado", args=[self.payroll.pk]), {"estado": "CERRADA"})
+        self.assertEqual(response.status_code, 302)
+        self.payroll.refresh_from_db()
+        self.assertEqual(self.payroll.estado, "CERRADA")
+        self.assertFalse(ObligacionPagoNomina.objects.filter(detalle_nomina=self.detail).exists())
+        self.payroll.estado = "PAGADA"
+        self.payroll.save(update_fields=("estado",))
+        obligation = ensure_payroll_obligation(context=self.context, detail=self.detail)
+        self.assertEqual(obligation.estado, "BLOQUEADA")
+        with self.assertRaisesMessage(ValidationError, "Histórico marcado pagado"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="1", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="legacy", account=self.bank,
+            )
+
+    def test_zero_net_has_no_artificial_disbursement_and_negative_net_is_blocked(self):
+        self.detail.neto = Decimal("0.00")
+        self.detail.deducciones = self.detail.ingresos
+        self.detail.save(update_fields=("neto", "deducciones"))
+        obligation = ensure_payroll_obligation(context=self.context, detail=self.detail)
+        self.assertEqual(obligation.estado, "SIN_DESEMBOLSO")
+        self.assertEqual(obligation.importe_reconocido, Decimal("0.00"))
+        self.assertFalse(PagoNomina.objects.filter(obligacion=obligation).exists())
+        with self.assertRaisesMessage(ValidationError, "positivo"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="0", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="zero-pay", account=self.bank,
+            )
+        obligation.delete()
+        self.detail.neto = Decimal("-1.00")
+        self.detail.deducciones = Decimal("10001.00")
+        self.detail.save(update_fields=("neto", "deducciones"))
+        with self.assertRaisesMessage(ValidationError, "negativo"):
+            ensure_payroll_obligation(context=self.context, detail=self.detail)
+
+    def test_gets_do_not_create_financial_records_and_cross_tenant_is_hidden(self):
+        self.client.force_login(self.user)
+        before = (ObligacionPagoNomina.objects.count(), PagoNomina.objects.count(), MovimientoTesoreria.objects.count())
+        self.assertEqual(
+            self.client.get(reverse("nomina:empleado_detalle", args=[self.payroll.pk, self.detail.pk])).status_code,
+            200,
+        )
+        self.assertEqual(
+            (ObligacionPagoNomina.objects.count(), PagoNomina.objects.count(), MovimientoTesoreria.objects.count()),
+            before,
+        )
+        other_user = User.objects.create_user("other-company", password="test")
+        other = Empresa.objects.create(usuario=other_user, nombre="Otro tenant", rnc="101070099", modulo_nomina=True)
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="private-tenant", account=self.bank,
+        )
+        self.client.force_login(other_user)
+        self.assertEqual(self.client.get(reverse("nomina:pago_detalle", args=[payment.pk])).status_code, 403)
+        self.assertEqual(other.pk, other_user.empresa_principal.pk)
+
+    def test_service_permissions_and_foreign_treasury_source_are_enforced(self):
+        ordinary = User.objects.create_user("payroll-no-permission", password="test")
+        with self.assertRaises(PermissionDenied):
+            ensure_payroll_obligation(
+                context=OperationContext(empresa=self.company, usuario=ordinary), detail=self.detail
+            )
+        obligation = self.obligation()
+        other_user = User.objects.create_user("foreign-bank-owner", password="test")
+        other = Empresa.objects.create(usuario=other_user, nombre="Banco extranjero", rnc="101070098")
+        foreign_currency = MonedaEmpresa.objects.create(
+            empresa=other, moneda=self.currency.moneda, activa=True, es_base=True
+        )
+        foreign_bank = CuentaBancariaEmpresa.objects.create(
+            empresa=other, banco="Otro", numero_enmascarado="***9999", moneda=foreign_currency,
+            saldo=Decimal("10000.00"), activa=True,
+        )
+        with self.assertRaisesMessage(ValidationError, "no pertenece"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="foreign-bank", account=foreign_bank,
+            )
+
+    def test_private_documents_are_immutable_and_generated_separately(self):
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="document-1", account=self.bank,
+        )
+        with TemporaryDirectory() as media:
+            with override_settings(MEDIA_ROOT=media):
+                document = generate_payment_document(context=self.context, payment=payment)
+                again = generate_payment_document(context=self.context, payment=payment)
+                self.assertEqual(document.pk, again.pk)
+                stored = Path(document.archivo.path).read_bytes()
+                self.assertEqual(payment.documento_hash or PagoNomina.objects.get(pk=payment.pk).documento_hash, __import__("hashlib").sha256(stored).hexdigest())
+                receipt = archive_approved_payslip(context=self.context, detail=self.detail)
+                same_receipt = archive_approved_payslip(context=self.context, detail=self.detail)
+                self.assertEqual(receipt.pk, same_receipt.pk)
+                self.assertEqual(ReciboNomina.objects.filter(detalle=self.detail).count(), 1)
+                self.assertEqual(Documento.objects.filter(pk=document.pk, confidencial=True).count(), 1)
+
+    def test_document_failure_is_retryable_without_duplicate_financial_effects(self):
+        obligation = self.obligation()
+        payment = register_payment(
+            context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="document-retry", account=self.bank,
+        )
+        with TemporaryDirectory() as media:
+            with override_settings(MEDIA_ROOT=media):
+                with patch("nomina.payment_services.payment_receipt_pdf", side_effect=RuntimeError("PDF sintético")):
+                    with self.assertRaisesMessage(RuntimeError, "PDF sintético"):
+                        generate_payment_document(context=self.context, payment=payment)
+                self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 1)
+                self.assertEqual(MovimientoTesoreria.objects.filter(
+                    referencia=f"PAGO_NOMINA:{payment.pk}"
+                ).count(), 1)
+                document = generate_payment_document(context=self.context, payment=payment)
+                self.assertTrue(document.archivo)
+                self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 1)
