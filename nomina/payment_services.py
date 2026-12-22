@@ -358,9 +358,12 @@ def register_payment(
         raise ValidationError("El importe del pago debe ser positivo.")
     if not idempotency_key:
         raise ValidationError("La clave de operación es obligatoria.")
-    obligation = ObligacionPagoNomina.objects.select_for_update().select_related(
+    obligation = ObligacionPagoNomina.objects.select_related(
         "moneda", "regalia", "detalle_nomina__nomina"
-    ).get(pk=obligation.pk, empresa=context.empresa)
+    ).select_for_update(of=("self",)).get(
+        pk=obligation.pk,
+        empresa=context.empresa,
+    )
     payload = {
         "obligacion_id": obligation.pk,
         "origen": obligation.origen_tipo,
