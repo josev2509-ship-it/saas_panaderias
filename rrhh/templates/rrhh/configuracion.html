@@ -10,6 +10,9 @@
     <a class="rrhh-area rrhh-area--purple" href="{% url 'rrhh:ponches' %}"><strong>Horarios y jornadas</strong><span>Asistencia y turnos</span><b>Administrar</b></a>
     <a class="rrhh-area rrhh-area--violet" href="{% url 'rrhh:recurso_lista' 'contratos' %}"><strong>Tipos de contrato</strong><span>Modalidades y vigencia</span><b>Administrar</b></a>
     <a class="rrhh-area rrhh-area--red" href="{% url 'nomina:conceptos' %}"><strong>Conceptos de nómina</strong><span>Ingresos, deducciones y aportes</span><b>Administrar</b></a>
+    {% if perms.nomina.view_asignacionconceptoempleado %}<a class="rrhh-area rrhh-area--amber" href="{% url 'nomina:descuentos_configurados' %}"><strong>Descuentos mensuales</strong><span>Asignación, base y distribución por quincena</span><b>Administrar</b></a>{% endif %}
+    {% if perms.nomina.view_parametrolegalnomina %}<a class="rrhh-area rrhh-area--teal" href="{% url 'nomina:parametros' %}"><strong>Parámetros de nómina</strong><span>Tasas, topes, vigencias y fuentes oficiales</span><b>Administrar</b></a>{% endif %}
+    {% if perms.nomina.view_regaliapascual %}<a class="rrhh-area rrhh-area--green" href="{% url 'nomina:regalias' %}"><strong>Regalía pascual</strong><span>Cálculo anual, fuentes y documento</span><b>Gestionar</b></a>{% endif %}
     <a class="rrhh-area rrhh-area--lime" href="{% url 'rrhh:recurso_lista' 'entidades-financieras' %}"><strong>Entidades financieras</strong><span>Destinatarios de cartas</span><b>Administrar</b></a>
     <a class="rrhh-area rrhh-area--sky" href="{% url 'nomina:plantillas' %}"><strong>Plantillas documentales</strong><span>Textos, firmantes y versiones</span><b>Administrar</b></a>
   </div>

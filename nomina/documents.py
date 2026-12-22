@@ -106,6 +106,49 @@ def payroll_pdf(payroll):
     return _build_pdf("Resumen consolidado de nómina", payroll.empresa, story, landscape_page=True)
 
 
+def regalia_pdf(regalia):
+    styles = getSampleStyleSheet()
+    employee = regalia.empleado
+    rows = [["Fuente", "Cobertura", "Importe elegible"]]
+    for source in regalia.fuentes_detalle.order_by("cobertura_desde", "pk"):
+        rows.append([
+            source.get_tipo_display(),
+            f"{source.cobertura_desde:%d/%m/%Y} – {source.cobertura_hasta:%d/%m/%Y}",
+            _money(source.importe_elegible),
+        ])
+    if len(rows) == 1:
+        rows.append(["Sin fuentes registradas", "—", _money(Decimal("0"))])
+    story = [
+        Paragraph(
+            f"Empleado: <b>{employee.nombres} {employee.apellidos}</b> · Código: {employee.codigo}",
+            styles["Normal"],
+        ),
+        Paragraph(
+            f"Ejercicio: {regalia.anio} · Estado: {regalia.get_estado_display()} · Regla: {regalia.regla_version}",
+            styles["Normal"],
+        ),
+        Spacer(1, 4 * mm),
+        _styled_table(rows, [52 * mm, 70 * mm, 45 * mm]),
+        Spacer(1, 5 * mm),
+        Paragraph(f"Base devengada comprobada: {_money(regalia.base_devengada)}", styles["Normal"]),
+        Paragraph(f"Acumulado inicial documentado: {_money(regalia.base_inicial)}", styles["Normal"]),
+        Paragraph(f"Proyección pendiente de confirmar: {_money(regalia.base_proyectada)}", styles["Normal"]),
+        Paragraph(f"Base anual total: <b>{_money(regalia.total_base)}</b>", styles["Normal"]),
+        Paragraph(f"Duodécima parte: <b>{_money(regalia.duodecima)}</b>", styles["Heading3"]),
+        Paragraph(f"Mejora acordada separada: {_money(regalia.mejora_acordada)}", styles["Normal"]),
+        Paragraph(f"Total reconocido: <b>{_money(regalia.total_reconocido)}</b>", styles["Heading2"]),
+        Paragraph(f"Pagado registrado: {_money(regalia.total_pagado)} · Pendiente: {_money(regalia.pendiente_pago)}", styles["Normal"]),
+        Spacer(1, 4 * mm),
+        Paragraph(
+            "Este documento registra el cálculo anual. No acredita por sí mismo un desembolso, una conciliación bancaria ni una transmisión fiscal.",
+            styles["Normal"],
+        ),
+    ]
+    if regalia.requiere_revision:
+        story.insert(3, Paragraph(f"REQUIERE REVISIÓN: {regalia.motivo_revision}", styles["Heading3"]))
+    return _build_pdf(f"Regalía pascual {regalia.anio}", regalia.empresa, story)
+
+
 def payslips_zip(payroll):
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:

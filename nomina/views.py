@@ -1,4 +1,5 @@
 import csv
+from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -9,6 +10,7 @@ from django.core.files.base import ContentFile
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
+from django.utils import timezone
 
 from auditoria.models import EventoAuditoria
 from auditoria.services import registrar_evento
@@ -18,12 +20,42 @@ from rrhh.models import Empleado, HistorialLaboral, SolicitudDocumentoRRHH
 from documentos.models import TipoDocumento
 from documentos.services import crear_documento_asociado
 
-from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, payroll_xlsx, payslip_pdf, payslips_zip, settlement_pdf
-from .forms import ConceptoForm, LiquidacionForm, NovedadForm, PeriodoForm, PlantillaDocumentoForm, PrestamoForm
+from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, payroll_xlsx, payslip_pdf, payslips_zip, regalia_pdf, settlement_pdf
+from .deduction_services import finalize_payroll_obligations
+from .forms import (
+    AcumuladoInicialRegaliaForm,
+    AsignacionConceptoForm,
+    ConceptoForm,
+    LiquidacionForm,
+    NovedadForm,
+    ParametroLegalManualForm,
+    PeriodoForm,
+    PlantillaDocumentoForm,
+    PrestamoForm,
+    RegaliaCalculoForm,
+)
 from .loan_services import finalize_payroll_loans, loan_totals, prepare_loan
 from .labor_settlement import calculate_settlement
-from .models import ConceptoNomina, DetalleNominaEmpleado, HistorialNomina, LiquidacionLaboral, Nomina, NovedadNomina, PeriodoNomina, PlantillaDocumentoRRHH, PrestamoEmpleado
+from .models import (
+    AcumuladoInicialRegalia,
+    AsignacionConceptoEmpleado,
+    ConceptoNomina,
+    ConsultaParametroOficial,
+    DetalleNominaEmpleado,
+    HistorialNomina,
+    LiquidacionLaboral,
+    Nomina,
+    NovedadNomina,
+    ParametroLegalNomina,
+    PeriodoNomina,
+    PlantillaDocumentoRRHH,
+    PrestamoEmpleado,
+    RegaliaPascual,
+)
+from .official_parameters import apply_official_update, search_official_updates
+from .parameter_catalog import content_hash, ensure_offline_catalog, normalized_parameter_payload
 from .payroll_engine import resumen_ciclo_quincenal
+from .regalia_services import calculate_regalia
 from .services import procesar_nomina
 
 
@@ -95,7 +127,12 @@ def detalle(request, pk):
 def empleado_detalle(request, pk, detalle_id):
     payroll = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
     detail = get_object_or_404(DetalleNominaEmpleado.objects.select_related("empleado__puesto", "nomina__periodo"), nomina=payroll, pk=detalle_id)
-    return render(request, "nomina/empleado_detalle.html", {"nomina": payroll, "detalle": detail, "lineas": detail.lineas.select_related("concepto")})
+    return render(request, "nomina/empleado_detalle.html", {
+        "nomina": payroll,
+        "detalle": detail,
+        "lineas": detail.lineas.select_related("concepto"),
+        "obligaciones": detail.aplicaciones_obligaciones.select_related("obligacion__concepto").order_by("obligacion__concepto__prioridad", "pk"),
+    })
 
 
 @login_required
@@ -133,6 +170,7 @@ def estado(request, pk):
     obj.save(update_fields=["estado"])
     if new in {"CERRADA", "PAGADA"}:
         finalize_payroll_loans(obj)
+        finalize_payroll_obligations(obj)
     HistorialNomina.objects.create(nomina=obj, estado_anterior=previous, estado_nuevo=new)
     _audit(request, obj, "Estado de nómina actualizado.", {"estado": previous}, {"estado": new})
     return redirect("nomina:detalle", obj.pk)
@@ -362,3 +400,236 @@ def documento_empleado(request, empleado_id, tipo):
         messages.success(request, "Documento generado y vinculado al expediente digital.")
         return redirect("documentos:detalle", document.pk)
     return _download(content, "application/pdf", f"{kind.lower()}-{employee.codigo}.pdf", inline=True)
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_asignacionconceptoempleado")
+def descuentos_configurados(request):
+    objects = AsignacionConceptoEmpleado.objects.filter(empresa=_e(request)).select_related(
+        "empleado", "concepto"
+    ).order_by("empleado__apellidos", "prioridad", "pk")
+    return render(request, "nomina/descuentos_configurados.html", {"objetos": objects})
+
+
+@login_required
+@gestion_humana_requerida("nomina.add_asignacionconceptoempleado")
+@transaction.atomic
+def descuento_configurar(request):
+    form = AsignacionConceptoForm(request.POST or None, request.FILES or None, empresa=_e(request))
+    if request.method == "POST" and form.is_valid():
+        item = form.save(commit=False)
+        item.empresa = _e(request)
+        item.creado_por = request.user
+        item.full_clean()
+        item.save()
+        _audit(request, item, "Obligación mensual de nómina configurada.", after={
+            "concepto": item.concepto.codigo,
+            "distribucion": item.distribucion,
+            "vigente_desde": item.vigente_desde.isoformat(),
+        })
+        return redirect("nomina:descuentos_configurados")
+    return render(request, "rrhh/form.html", {
+        "form": form,
+        "titulo": "Configurar descuento mensual",
+        "volver_url": reverse("nomina:descuentos_configurados"),
+    })
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_parametrolegalnomina")
+def parametros(request):
+    empresa = _e(request)
+    ensure_offline_catalog(empresa)
+    today = timezone.localdate()
+    records = ParametroLegalNomina.objects.filter(empresa=empresa).order_by("-vigente_desde", "-version")
+    current = records.filter(vigente_desde__lte=today, activo=True).filter(
+        vigente_hasta__isnull=True
+    ).first() or records.filter(vigente_desde__lte=today, vigente_hasta__gte=today, activo=True).first()
+    programmed = records.filter(vigente_desde__gt=today, activo=True)
+    consultations = ConsultaParametroOficial.objects.filter(empresa=empresa).prefetch_related("propuestas").order_by("-creado_en")[:10]
+    return render(request, "nomina/parametros.html", {
+        "vigente": current,
+        "programados": programmed,
+        "historial": records,
+        "consultas": consultations,
+    })
+
+
+@login_required
+@gestion_humana_requerida("nomina.add_parametrolegalnomina")
+@transaction.atomic
+def parametro_manual(request):
+    form = ParametroLegalManualForm(request.POST or None, empresa=_e(request))
+    if request.method == "POST" and form.is_valid():
+        item = form.save(commit=False)
+        item.empresa = _e(request)
+        latest = ParametroLegalNomina.objects.select_for_update().filter(
+            empresa=item.empresa
+        ).order_by("-version").first()
+        item.version = (latest.version if latest else 0) + 1
+        previous = ParametroLegalNomina.objects.select_for_update().filter(
+            empresa=item.empresa,
+            activo=True,
+            vigente_desde__lt=item.vigente_desde,
+        ).filter(
+            vigente_hasta__isnull=True
+        ).first() or ParametroLegalNomina.objects.select_for_update().filter(
+            empresa=item.empresa,
+            activo=True,
+            vigente_desde__lt=item.vigente_desde,
+            vigente_hasta__gte=item.vigente_desde,
+        ).order_by("-vigente_desde").first()
+        if previous:
+            previous.vigente_hasta = item.vigente_desde - timedelta(days=1)
+            previous.save(update_fields=("vigente_hasta",))
+        item.procedencia = "MANUAL"
+        item.estado_verificacion = "PENDIENTE"
+        item.fuentes = [item.fuente_url or item.instrumento]
+        item.responsable = request.user
+        item.adoptado_en = timezone.now()
+        item.contenido_hash = content_hash(normalized_parameter_payload(item))
+        item.full_clean()
+        item.save()
+        _audit(request, item, "Versión manual de parámetros registrada.", after={"version": item.version, "vigencia": item.vigente_desde.isoformat()})
+        return redirect("nomina:parametros")
+    return render(request, "rrhh/form.html", {
+        "form": form,
+        "titulo": "Nueva versión manual de parámetros",
+        "volver_url": reverse("nomina:parametros"),
+    })
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.change_parametrolegalnomina")
+def parametros_buscar(request):
+    try:
+        consultation = search_official_updates(empresa=_e(request), usuario=request.user)
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+        return redirect("nomina:parametros")
+    _audit(request, consultation, "Fuentes oficiales de nómina consultadas.", after=consultation.resumen)
+    return redirect("nomina:parametros_comparar", pk=consultation.pk)
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_parametrolegalnomina")
+def parametros_comparar(request, pk):
+    consultation = get_object_or_404(
+        ConsultaParametroOficial.objects.prefetch_related("propuestas"), empresa=_e(request), pk=pk
+    )
+    current = ParametroLegalNomina.objects.filter(
+        empresa=_e(request), version=consultation.version_base
+    ).first()
+    return render(request, "nomina/parametros_comparar.html", {
+        "consulta": consultation,
+        "vigente": current,
+        "propuestas": consultation.propuestas.order_by("fuente"),
+    })
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.change_parametrolegalnomina")
+def parametros_aplicar(request, pk):
+    consultation = get_object_or_404(ConsultaParametroOficial, empresa=_e(request), pk=pk)
+    try:
+        parameter = apply_official_update(
+            empresa=_e(request), consultation=consultation, usuario=request.user
+        )
+    except ValidationError as error:
+        messages.error(request, "; ".join(error.messages))
+        return redirect("nomina:parametros_comparar", pk=pk)
+    _audit(request, parameter, "Actualización oficial de parámetros adoptada.", after={"version": parameter.version})
+    messages.success(request, f"Versión {parameter.version} adoptada sin reescribir históricos.")
+    return redirect("nomina:parametros")
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_regaliapascual")
+def regalias(request):
+    objects = RegaliaPascual.objects.filter(empresa=_e(request)).select_related("empleado").order_by("-anio", "empleado__apellidos")
+    return render(request, "nomina/regalias.html", {"objetos": objects})
+
+
+@login_required
+@gestion_humana_requerida("nomina.add_regaliapascual")
+@transaction.atomic
+def regalia_calcular(request):
+    form = RegaliaCalculoForm(request.POST or None, empresa=_e(request))
+    if request.method == "POST" and form.is_valid():
+        try:
+            item = calculate_regalia(
+                empresa=_e(request),
+                employee=form.cleaned_data["empleado"],
+                year=form.cleaned_data["anio"],
+                improvement=form.cleaned_data["mejora_acordada"],
+                project_december=form.cleaned_data["proyectar_diciembre"],
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            _audit(request, item, "Regalía anual calculada o revisada.", after={"anio": item.anio, "total": str(item.total_reconocido)})
+            return redirect("nomina:regalia_detalle", pk=item.pk)
+    return render(request, "rrhh/form.html", {
+        "form": form,
+        "titulo": "Calcular regalía pascual",
+        "volver_url": reverse("nomina:regalias"),
+    })
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_regaliapascual")
+def regalia_detalle(request, pk):
+    item = get_object_or_404(RegaliaPascual.objects.select_related("empleado"), empresa=_e(request), pk=pk)
+    return render(request, "nomina/regalia_detalle.html", {
+        "obj": item,
+        "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
+    })
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.change_regaliapascual")
+@transaction.atomic
+def regalia_aprobar(request, pk):
+    item = get_object_or_404(RegaliaPascual.objects.select_for_update(), empresa=_e(request), pk=pk)
+    if item.requiere_revision:
+        return HttpResponse("La proyección debe conciliarse antes de aprobar.", status=409)
+    if item.estado == "CALCULADA":
+        item.estado = "PENDIENTE_PAGO"
+        item.aprobado_por = request.user
+        item.aprobado_en = timezone.now()
+        item.save(update_fields=("estado", "aprobado_por", "aprobado_en"))
+        _audit(request, item, "Derecho anual de regalía aprobado; pago aún no registrado.", after={"estado": item.estado})
+    return redirect("nomina:regalia_detalle", pk=item.pk)
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_regaliapascual")
+def regalia_documento(request, pk):
+    item = get_object_or_404(RegaliaPascual.objects.select_related("empleado"), empresa=_e(request), pk=pk)
+    return _download(
+        regalia_pdf(item), "application/pdf", f"regalia-{item.anio}-{item.empleado.codigo}.pdf",
+        inline=request.GET.get("download") != "1",
+    )
+
+
+@login_required
+@gestion_humana_requerida("nomina.add_acumuladoinicialregalia")
+@transaction.atomic
+def acumulado_regalia_crear(request):
+    form = AcumuladoInicialRegaliaForm(request.POST or None, request.FILES or None, empresa=_e(request))
+    if request.method == "POST" and form.is_valid():
+        item = form.save(commit=False)
+        item.empresa = _e(request)
+        item.creado_por = request.user
+        item.full_clean()
+        item.save()
+        _audit(request, item, "Acumulado inicial documentado para regalía.", after={"anio": item.anio, "importe": str(item.importe_elegible)})
+        return redirect("nomina:regalias")
+    return render(request, "rrhh/form.html", {
+        "form": form,
+        "titulo": "Registrar acumulado inicial de regalía",
+        "volver_url": reverse("nomina:regalias"),
+    })

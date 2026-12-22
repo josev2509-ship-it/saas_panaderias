@@ -1,7 +1,20 @@
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 
-from .models import ConceptoNomina, LiquidacionLaboral, NovedadNomina, PeriodoNomina, PlantillaDocumentoRRHH, PrestamoEmpleado
+from rrhh.models import Empleado
+
+from .models import (
+    AcumuladoInicialRegalia,
+    AsignacionConceptoEmpleado,
+    ConceptoNomina,
+    LiquidacionLaboral,
+    NovedadNomina,
+    ParametroLegalNomina,
+    PeriodoNomina,
+    PlantillaDocumentoRRHH,
+    PrestamoEmpleado,
+)
 from .payroll_calendar import validar_configuracion_periodo
 
 
@@ -116,3 +129,92 @@ class PrestamoForm(TenantForm):
         if data.get("cuotas") and data["cuotas"] <= 0:
             self.add_error("cuotas", "Debe indicar al menos una cuota.")
         return data
+
+
+class AsignacionConceptoForm(TenantForm):
+    class Meta:
+        model = AsignacionConceptoEmpleado
+        fields = (
+            "empleado", "concepto", "metodo_calculo", "base_calculo", "unidad",
+            "distribucion", "importe", "tasa", "vigente_desde", "vigente_hasta",
+            "fundamento", "soporte", "prioridad", "activo",
+        )
+        widgets = {
+            "vigente_desde": forms.DateInput(attrs={"type": "date"}),
+            "vigente_hasta": forms.DateInput(attrs={"type": "date"}),
+            "fundamento": forms.Textarea(attrs={"rows": 3}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["concepto"].queryset = self.fields["concepto"].queryset.filter(
+            tipo="DEDUCCION", activo=True
+        ).order_by("codigo")
+        self.fields["empleado"].queryset = self.fields["empleado"].queryset.order_by(
+            "apellidos", "nombres"
+        )
+
+
+class ParametroLegalManualForm(TenantForm):
+    class Meta:
+        model = ParametroLegalNomina
+        fields = (
+            "nombre", "vigente_desde", "vigente_hasta", "jurisdiccion", "regimen",
+            "sfs_empleado", "afp_empleado", "sfs_empleador", "svds_empleador",
+            "srl_fijo", "srl_variable", "infotep_empleador", "tope_sfs",
+            "tope_svds", "tope_srl", "escala_isr", "instrumento", "articulo",
+            "fuente_url", "publicado_en", "motivo", "activo",
+        )
+        widgets = {
+            "vigente_desde": forms.DateInput(attrs={"type": "date"}),
+            "vigente_hasta": forms.DateInput(attrs={"type": "date"}),
+            "publicado_en": forms.DateInput(attrs={"type": "date"}),
+            "motivo": forms.Textarea(attrs={"rows": 3}),
+            "escala_isr": forms.Textarea(attrs={"rows": 8}),
+        }
+
+    def clean(self):
+        data = super().clean()
+        start, end = data.get("vigente_desde"), data.get("vigente_hasta")
+        if not (data.get("motivo") or "").strip():
+            self.add_error("motivo", "Documente el motivo de la versión manual.")
+        if not data.get("fuente_url") and not (data.get("instrumento") or "").strip():
+            self.add_error(None, "Documente la fuente URL o el instrumento que respalda la versión manual.")
+        if start:
+            end = end or start.replace(month=12, day=31)
+            overlaps = ParametroLegalNomina.objects.filter(
+                empresa=self.empresa, activo=True, vigente_desde__lte=end
+            ).filter(Q(vigente_hasta__isnull=True) | Q(vigente_hasta__gte=start))
+            if self.instance.pk:
+                overlaps = overlaps.exclude(pk=self.instance.pk)
+            if overlaps.filter(vigente_desde__gte=start).exists() or overlaps.count() > 1:
+                self.add_error(None, "La vigencia se solapa de forma ambigua con una versión activa.")
+        return data
+
+
+class RegaliaCalculoForm(forms.Form):
+    empleado = forms.ModelChoiceField(queryset=Empleado.objects.none())
+    anio = forms.IntegerField(min_value=2000, max_value=2100)
+    mejora_acordada = forms.DecimalField(max_digits=18, decimal_places=2, min_value=0, initial=0)
+    proyectar_diciembre = forms.BooleanField(required=False)
+
+    def __init__(self, *args, empresa=None, **kwargs):
+        if empresa is None:
+            raise ValueError("RegaliaCalculoForm requiere una empresa operativa.")
+        super().__init__(*args, **kwargs)
+        self.fields["empleado"].queryset = Empleado.objects.filter(empresa=empresa).order_by("apellidos", "nombres")
+        for field in self.fields.values():
+            field.widget.attrs.setdefault("class", "form-control")
+
+
+class AcumuladoInicialRegaliaForm(TenantForm):
+    class Meta:
+        model = AcumuladoInicialRegalia
+        fields = (
+            "empleado", "anio", "cobertura_desde", "cobertura_hasta",
+            "importe_elegible", "descripcion_fuente", "soporte",
+        )
+        widgets = {
+            "cobertura_desde": forms.DateInput(attrs={"type": "date"}),
+            "cobertura_hasta": forms.DateInput(attrs={"type": "date"}),
+        }

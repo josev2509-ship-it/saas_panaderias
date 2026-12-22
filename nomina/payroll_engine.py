@@ -1,3 +1,4 @@
+from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
@@ -7,6 +8,7 @@ from django.utils import timezone
 
 from rrhh.models import AusenciaEmpleado, ContratoEmpleado, Empleado, HoraExtra, SalidaEmpleado
 
+from .deduction_services import provision_employee_assignments, provision_monthly_obligation
 from .loan_services import provision_payroll_loans
 from .models import (
     ConceptoNomina,
@@ -19,6 +21,7 @@ from .models import (
     ParametroLegalNomina,
     ReferenciaSalarioCiclo,
 )
+from .parameter_catalog import ensure_offline_catalog
 from .payroll_calendar import (
     REPARTO_MENSUAL_QUINCENAL_VERSION,
     detalles_quincenales_del_ciclo,
@@ -51,17 +54,13 @@ def ensure_legal_parameters(empresa, fecha=None):
     current = ParametroLegalNomina.objects.filter(empresa=empresa, activo=True, vigente_desde__lte=fecha).filter(Q(vigente_hasta__isnull=True) | Q(vigente_hasta__gte=fecha)).first()
     if current:
         return current
-    if fecha.year != 2026 or fecha < timezone.datetime(2026, 2, 1).date():
+    ensure_offline_catalog(empresa)
+    current = ParametroLegalNomina.objects.filter(empresa=empresa, activo=True, vigente_desde__lte=fecha).filter(Q(vigente_hasta__isnull=True) | Q(vigente_hasta__gte=fecha)).first()
+    if current:
+        return current
+    if fecha.year != 2026:
         raise ValidationError("No existe una parametrización legal versionada para la fecha del período.")
-    return ParametroLegalNomina.objects.create(
-        empresa=empresa, nombre="RD Nómina 2026 · vigencia febrero", version=1,
-        vigente_desde=timezone.datetime(2026, 2, 1).date(), sfs_empleado=Decimal("0.0304"),
-        afp_empleado=Decimal("0.0287"), sfs_empleador=Decimal("0.0709"),
-        svds_empleador=Decimal("0.0710"), srl_fijo=Decimal("0.0100"), srl_variable=ZERO,
-        infotep_empleador=Decimal("0.0100"), tope_sfs=Decimal("232230.00"),
-        tope_svds=Decimal("464460.00"), tope_srl=Decimal("92892.00"),
-        escala_isr=DEFAULT_ISR_2026, fuentes=OFFICIAL_SOURCES,
-    )
+    raise ValidationError("No existe una parametrización legal versionada para la fecha del período.")
 
 
 def parameter_snapshot(p):
@@ -117,7 +116,7 @@ def _concept(empresa, codigo, nombre, tipo, **flags):
 
 def _canonical_concepts(empresa):
     return {
-        "SALARIO": _concept(empresa, "SALARIO", "Salario ordinario", "INGRESO", gravable=True, cotiza_tss=True, cotiza_infotep=True, origen="SALARIO"),
+        "SALARIO": _concept(empresa, "SALARIO", "Salario ordinario", "INGRESO", gravable=True, cotiza_tss=True, cotiza_infotep=True, acumula_regalia=True, origen="SALARIO"),
         "HORA_EXTRA": _concept(empresa, "HORA_EXTRA", "Horas extra aprobadas", "INGRESO", gravable=True, origen="ASISTENCIA"),
         "AFP": _concept(empresa, "AFP", "AFP/SVDS trabajador", "DEDUCCION", origen="LEGAL"),
         "SFS": _concept(empresa, "SFS", "SFS trabajador", "DEDUCCION", origen="LEGAL"),
@@ -282,6 +281,7 @@ def process_payroll(*, empresa, periodo, usuario=None):
     totals = {key: ZERO for key in ("gross", "deductions", "net", "afp", "sfs", "isr", "other_deductions", "employer")}
     payroll.incidencias_calculo.all().delete()
     CuotaPrestamoEmpleado.objects.filter(nomina=payroll, estado="PROVISIONAL").delete()
+    payroll.aplicaciones_obligaciones.filter(estado="PROVISIONAL").delete()
     HoraExtra.objects.filter(empresa=empresa, nomina_id=payroll.pk, estado="APLICADA").update(
         estado="APROBADA", nomina_id=None
     )
@@ -316,28 +316,92 @@ def process_payroll(*, empresa, periodo, usuario=None):
         overtime = money(extras.aggregate(value=Sum("monto"))["value"] or ZERO)
         other_income = money(sum((n.monto for n in additions if n.concepto.tipo == "INGRESO"), ZERO))
         loan_deductions, loan_quotas = provision_payroll_loans(payroll=payroll, employee=employee)
-        other_deductions = money(sum((n.monto for n in additions if n.concepto.tipo == "DEDUCCION"), ZERO) + loan_deductions)
         manual_employer = money(sum((n.monto for n in additions if n.concepto.tipo == "APORTE"), ZERO))
         gross = money(salary_period + overtime + other_income)
-        tss_base_period = salary_period + sum((n.monto for n in additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_tss), ZERO)
-        infotep_base_period = salary_period + sum((n.monto for n in additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_infotep), ZERO)
-        monthly_tss_base, monthly_infotep_base = money(tss_base_period / factor), money(infotep_base_period / factor)
-        afp = money(min(monthly_tss_base, legal.tope_svds) * legal.afp_empleado * factor)
-        sfs = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleado * factor)
-        taxable_period = salary_period + overtime + sum((n.monto for n in additions if n.concepto.tipo == "INGRESO" and n.concepto.gravable), ZERO)
-        taxable_month = max(money(taxable_period / factor) - money((afp + sfs) / factor), ZERO)
+        periodicity = periodo.tipo.periodicidad.upper()
+        monthly_flow = periodo.naturaleza == "ORDINARIA" and periodicity in {"MENSUAL", "QUINCENAL"}
+        salario_origen = referencia.salario_mensual if referencia else money(salary_period / factor)
+        monthly_additions = additions
+        monthly_overtime = overtime
+        if monthly_flow and periodo.ciclo:
+            monthly_additions = list(NovedadNomina.objects.filter(
+                empresa=empresa,
+                empleado=employee,
+                periodo__ciclo=periodo.ciclo,
+                periodo__naturaleza="ORDINARIA",
+                estado="APROBADA",
+            ).select_related("concepto"))
+            next_month = (periodo.ciclo.replace(day=28) + timedelta(days=4)).replace(day=1)
+            month_end = next_month - timedelta(days=1)
+            monthly_overtime = money(HoraExtra.objects.filter(
+                empresa=empresa,
+                empleado=employee,
+                fecha__range=(periodo.ciclo, month_end),
+                estado__in=("APROBADA", "APLICADA"),
+            ).aggregate(value=Sum("monto"))["value"] or ZERO)
+        tss_base_month = money(salario_origen + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_tss), ZERO))
+        infotep_base_month = money(salario_origen + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_infotep), ZERO))
+        monthly_tss_base, monthly_infotep_base = tss_base_month, infotep_base_month
+        monthly_afp = money(min(monthly_tss_base, legal.tope_svds) * legal.afp_empleado)
+        monthly_sfs = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleado)
+        taxable_month = max(money(
+            salario_origen + monthly_overtime
+            + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.gravable), ZERO)
+            - monthly_afp - monthly_sfs
+        ), ZERO)
         annual_isr = calculate_isr_annual(taxable_month * 12, legal.escala_isr)
-        isr = money(annual_isr / 12 * factor)
-        sfs_employer = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleador * factor)
-        svds_employer = money(min(monthly_tss_base, legal.tope_svds) * legal.svds_empleador * factor)
-        srl_employer = money(min(monthly_tss_base, legal.tope_srl) * (legal.srl_fijo + legal.srl_variable) * factor)
-        infotep_employer = money(monthly_infotep_base * legal.infotep_empleador * factor)
+        monthly_isr = money(annual_isr / 12)
+        monthly_sfs_employer = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleador)
+        monthly_svds_employer = money(min(monthly_tss_base, legal.tope_svds) * legal.svds_empleador)
+        monthly_srl_employer = money(min(monthly_tss_base, legal.tope_srl) * (legal.srl_fijo + legal.srl_variable))
+        monthly_infotep_employer = money(monthly_infotep_base * legal.infotep_empleador)
+        legal_targets = {
+            "AFP": monthly_afp,
+            "SFS": monthly_sfs,
+            "ISR": monthly_isr,
+            "SFS_PATRONAL": monthly_sfs_employer,
+            "SVDS_PATRONAL": monthly_svds_employer,
+            "SRL": monthly_srl_employer,
+            "INFOTEP": monthly_infotep_employer,
+        }
+        legal_applications = []
+        if monthly_flow:
+            legal_period_values = {}
+            for code, target in legal_targets.items():
+                amount, application = provision_monthly_obligation(
+                    payroll=payroll,
+                    employee=employee,
+                    concept=concepts[code],
+                    identity=f"LEGAL:{code}",
+                    monthly_amount=target,
+                    distribution="AMBAS",
+                    snapshot={"parametro_id": legal.pk, "parametro_version": legal.version, "importe_mensual": str(target)},
+                )
+                legal_period_values[code] = amount
+                legal_applications.append(application)
+            afp, sfs, isr = legal_period_values["AFP"], legal_period_values["SFS"], legal_period_values["ISR"]
+            sfs_employer = legal_period_values["SFS_PATRONAL"]
+            svds_employer = legal_period_values["SVDS_PATRONAL"]
+            srl_employer = legal_period_values["SRL"]
+            infotep_employer = legal_period_values["INFOTEP"]
+        else:
+            afp, sfs, isr = money(monthly_afp * factor), money(monthly_sfs * factor), money(monthly_isr * factor)
+            sfs_employer = money(monthly_sfs_employer * factor)
+            svds_employer = money(monthly_svds_employer * factor)
+            srl_employer = money(monthly_srl_employer * factor)
+            infotep_employer = money(monthly_infotep_employer * factor)
+        configured_deductions, configured_applications = provision_employee_assignments(
+            payroll=payroll, employee=employee, monthly_salary=salario_origen
+        ) if monthly_flow else (ZERO, [])
+        other_deductions = money(
+            sum((n.monto for n in additions if n.concepto.tipo == "DEDUCCION"), ZERO)
+            + loan_deductions + configured_deductions
+        )
         deductions = money(afp + sfs + isr + other_deductions)
         employer_total = money(sfs_employer + svds_employer + srl_employer + infotep_employer + manual_employer)
         net = money(gross - deductions)
         if net < ZERO:
             raise ValidationError(f"Las deducciones de {employee.codigo} producirían un neto negativo.")
-        salario_origen = referencia.salario_mensual if referencia else employee.salario
         snapshot = {
             "employee": {
                 "codigo": employee.codigo,
@@ -381,6 +445,9 @@ def process_payroll(*, empresa, periodo, usuario=None):
             },
         }
         detail, _ = DetalleNominaEmpleado.objects.update_or_create(nomina=payroll, empleado=employee, defaults={"ingresos": gross, "deducciones": deductions, "aportes": employer_total, "neto": net, "salario_periodo": salary_period, "horas_extra": overtime, "otros_ingresos": other_income, "afp_empleado": afp, "sfs_empleado": sfs, "isr": isr, "otros_descuentos": other_deductions, "sfs_empleador": sfs_employer, "svds_empleador": svds_employer, "srl_empleador": srl_employer, "infotep_empleador": infotep_employer, "snapshot": snapshot, "alerta": ""})
+        for application in [*legal_applications, *configured_applications]:
+            application.detalle = detail
+            application.save(update_fields=("detalle",))
         detail.lineas.all().delete()
         _add_line(detail, concepts["SALARIO"], salary_period, fuente="salario_empleado", gravable=True, cotiza_tss=True)
         _add_line(detail, concepts["HORA_EXTRA"], overtime, fuente="horas_extra_aprobadas", ids=list(extras.values_list("pk", flat=True)), gravable=True, cotiza_tss=False)
@@ -388,6 +455,17 @@ def process_payroll(*, empresa, periodo, usuario=None):
             _add_line(detail, addition.concepto, addition.monto, fuente="novedad_nomina", novedad_id=addition.pk, gravable=addition.concepto.gravable, cotiza_tss=addition.concepto.cotiza_tss)
         for quota in loan_quotas:
             _add_line(detail, concepts["PRESTAMO"], quota.monto, fuente="prestamo", prestamo_id=quota.prestamo_id, cuota_id=quota.pk, numero=quota.numero, total=quota.prestamo.cuotas, saldo_posterior=str(quota.saldo_posterior))
+        for application in configured_applications:
+            _add_line(
+                detail,
+                application.obligacion.concepto,
+                application.aplicado,
+                fuente="obligacion_mensual",
+                obligacion_id=application.obligacion_id,
+                importe_mensual=str(application.obligacion.importe_mensual),
+                programado_q1=str(application.obligacion.programado_q1),
+                programado_q2=str(application.obligacion.programado_q2),
+            )
         for code, amount in (("AFP", afp), ("SFS", sfs), ("ISR", isr), ("SFS_PATRONAL", sfs_employer), ("SVDS_PATRONAL", svds_employer), ("SRL", srl_employer), ("INFOTEP", infotep_employer)):
             _add_line(detail, concepts[code], amount, fuente="motor_legal", parametro_version=legal.version)
         extras.filter(estado="APROBADA").update(estado="APLICADA", nomina_id=payroll.pk)

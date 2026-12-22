@@ -1,3 +1,6 @@
+from datetime import date
+
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -49,6 +52,18 @@ class PeriodoNomina(Base):
 
 
 class ConceptoNomina(Base):
+    METODOS = [("FIJO", "Importe fijo"), ("PORCENTAJE", "Porcentaje"), ("REGLA", "Regla legal versionada")]
+    BASES = [
+        ("IMPORTE_EXPLICITO", "Importe explícito"),
+        ("SALARIO_MENSUAL", "Salario mensual contractual"),
+        ("ORDINARIO_MENSUAL", "Ordinario devengado mensual"),
+        ("BASE_TSS", "Base cotizable de seguridad social"),
+        ("BASE_ISR", "Ingreso gravado para ISR"),
+        ("SALDO_CUOTA", "Saldo o cuota"),
+    ]
+    UNIDADES = [("MENSUAL", "Mensual"), ("QUINCENAL", "Por quincena"), ("CUOTA", "Por cuota"), ("ANUAL", "Anual"), ("UNICA", "Una sola vez")]
+    DISTRIBUCIONES = [("AMBAS", "Ambas quincenas"), ("Q1", "Solo primera quincena"), ("Q2", "Solo segunda quincena")]
+
     codigo = models.CharField(max_length=20)
     nombre = models.CharField(max_length=120)
     tipo = models.CharField(max_length=12, choices=[("INGRESO", "Ingreso"), ("DEDUCCION", "Deducción"), ("APORTE", "Aporte")])
@@ -60,6 +75,31 @@ class ConceptoNomina(Base):
     vigente_desde = models.DateField(null=True, blank=True)
     vigente_hasta = models.DateField(null=True, blank=True)
     activo = models.BooleanField(default=True)
+    metodo_calculo = models.CharField(max_length=15, choices=METODOS, default="FIJO")
+    base_calculo = models.CharField(max_length=25, choices=BASES, default="IMPORTE_EXPLICITO")
+    unidad = models.CharField(max_length=15, choices=UNIDADES, default="QUINCENAL")
+    distribucion = models.CharField(max_length=10, choices=DISTRIBUCIONES, default="AMBAS")
+    tasa = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
+    importe_mensual = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    fundamento = models.TextField(blank=True)
+    soporte_url = models.URLField(blank=True)
+    limite_porcentaje = models.DecimalField(max_digits=8, decimal_places=4, null=True, blank=True)
+    prioridad = models.PositiveIntegerField(default=100)
+    aplica_ordinaria = models.BooleanField(default=True)
+    aplica_extraordinaria = models.BooleanField(default=False)
+    acumula_regalia = models.BooleanField(
+        default=False,
+        help_text="Incluye ingresos ordinarios de este concepto en la base anual de regalía.",
+    )
+
+    def clean(self):
+        super().clean()
+        if self.metodo_calculo == "PORCENTAJE" and self.tasa is None:
+            raise ValidationError({"tasa": "El método porcentual requiere una tasa."})
+        if self.metodo_calculo == "FIJO" and self.unidad == "MENSUAL" and self.importe_mensual is None:
+            raise ValidationError({"importe_mensual": "La obligación mensual fija requiere un importe."})
+        if self.vigente_desde and self.vigente_hasta and self.vigente_desde > self.vigente_hasta:
+            raise ValidationError({"vigente_hasta": "La vigencia final no puede preceder a la inicial."})
 
 
 class ReglaNomina(Base):
@@ -91,10 +131,59 @@ class ParametroLegalNomina(Base):
     escala_isr = models.JSONField(default=list)
     fuentes = models.JSONField(default=list)
     activo = models.BooleanField(default=True)
+    jurisdiccion = models.CharField(max_length=10, default="DO")
+    regimen = models.CharField(max_length=40, default="CONTRIBUTIVO_ORDINARIO")
+    procedencia = models.CharField(max_length=15, choices=[("OFICIAL", "Oficial"), ("MANUAL", "Manual documentado")], default="OFICIAL")
+    estado_verificacion = models.CharField(max_length=20, choices=[("VERIFICADO", "Verificado"), ("PENDIENTE", "Pendiente de revisión"), ("CONFLICTO", "Conflicto")], default="VERIFICADO")
+    instrumento = models.CharField(max_length=120, blank=True)
+    articulo = models.CharField(max_length=80, blank=True)
+    fuente_url = models.URLField(blank=True)
+    publicado_en = models.DateField(null=True, blank=True)
+    consultado_en = models.DateTimeField(null=True, blank=True)
+    evidencia_hash = models.CharField(max_length=64, blank=True)
+    extraccion_version = models.CharField(max_length=40, blank=True)
+    motivo = models.TextField(blank=True)
+    responsable = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="parametros_nomina_registrados")
+    contenido_hash = models.CharField(max_length=64, blank=True)
+    adoptado_en = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-vigente_desde", "-version")
         constraints = [models.UniqueConstraint(fields=("empresa", "version"), name="nomina_param_legal_empresa_version_uniq")]
+
+    def clean(self):
+        super().clean()
+        if self.vigente_hasta and self.vigente_desde > self.vigente_hasta:
+            raise ValidationError({"vigente_hasta": "La vigencia final no puede preceder a la inicial."})
+
+
+class ConsultaParametroOficial(Base):
+    ESTADOS = [("EN_PROCESO", "En proceso"), ("OK", "Completada"), ("PARCIAL", "Parcial"), ("ERROR", "Error"), ("APLICADA", "Aplicada")]
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="EN_PROCESO")
+    iniciada_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="consultas_parametros_nomina")
+    completada_en = models.DateTimeField(null=True, blank=True)
+    mensaje = models.TextField(blank=True)
+    version_base = models.PositiveIntegerField(null=True, blank=True)
+    resumen = models.JSONField(default=dict)
+
+
+class PropuestaParametroOficial(models.Model):
+    ESTADOS = [("PENDIENTE", "Pendiente"), ("SIN_CAMBIOS", "Sin cambios"), ("CONFLICTO", "Conflicto"), ("APLICADA", "Aplicada"), ("ERROR", "Error")]
+    consulta = models.ForeignKey(ConsultaParametroOficial, on_delete=models.CASCADE, related_name="propuestas")
+    fuente = models.CharField(max_length=20)
+    documento = models.CharField(max_length=120)
+    fuente_url = models.URLField()
+    vigente_desde = models.DateField()
+    payload = models.JSONField(default=dict)
+    contenido_hash = models.CharField(max_length=64)
+    evidencia_hash = models.CharField(max_length=64)
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="PENDIENTE")
+    mensaje = models.TextField(blank=True)
+    parametro_aplicado = models.ForeignKey(ParametroLegalNomina, on_delete=models.PROTECT, null=True, blank=True, related_name="propuestas_origen")
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("consulta", "fuente", "contenido_hash"), name="nomina_propuesta_fuente_hash_uniq")]
 
 
 class NovedadNomina(Base):
@@ -103,6 +192,107 @@ class NovedadNomina(Base):
     periodo = models.ForeignKey(PeriodoNomina, on_delete=models.PROTECT)
     monto = models.DecimalField(max_digits=18, decimal_places=2, validators=[MinValueValidator(0)])
     estado = models.CharField(max_length=15, default="APROBADA")
+
+
+class AsignacionConceptoEmpleado(Base):
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT, related_name="asignaciones_nomina")
+    concepto = models.ForeignKey(ConceptoNomina, on_delete=models.PROTECT, related_name="asignaciones_empleado")
+    metodo_calculo = models.CharField(max_length=15, choices=ConceptoNomina.METODOS, default="FIJO")
+    base_calculo = models.CharField(max_length=25, choices=ConceptoNomina.BASES, default="IMPORTE_EXPLICITO")
+    unidad = models.CharField(max_length=15, choices=ConceptoNomina.UNIDADES, default="MENSUAL")
+    distribucion = models.CharField(max_length=10, choices=ConceptoNomina.DISTRIBUCIONES, default="AMBAS")
+    importe = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    tasa = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True)
+    vigente_desde = models.DateField()
+    vigente_hasta = models.DateField(null=True, blank=True)
+    fundamento = models.TextField(blank=True)
+    soporte = models.FileField(upload_to="nomina/descuentos/", blank=True)
+    prioridad = models.PositiveIntegerField(default=100)
+    activo = models.BooleanField(default=True)
+    creado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="asignaciones_nomina_creadas")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("empresa", "empleado", "concepto", "vigente_desde"), name="nomina_asignacion_concepto_vigencia_uniq")]
+
+    def clean(self):
+        super().clean()
+        errores = {}
+        if self.empleado_id and self.empresa_id and self.empleado.empresa_id != self.empresa_id:
+            errores["empleado"] = "El empleado pertenece a otra empresa."
+        if self.concepto_id and self.empresa_id and self.concepto.empresa_id != self.empresa_id:
+            errores["concepto"] = "El concepto pertenece a otra empresa."
+        if self.concepto_id and self.concepto.tipo != "DEDUCCION":
+            errores["concepto"] = "La asignación mensual solo admite conceptos de deducción."
+        if self.unidad != "MENSUAL":
+            errores["unidad"] = "Este flujo configura obligaciones mensuales; use novedades para importes únicos o por período."
+        if self.metodo_calculo == "FIJO" and self.importe is None:
+            errores["importe"] = "Indique el importe mensual."
+        if self.metodo_calculo == "PORCENTAJE" and self.tasa is None:
+            errores["tasa"] = "Indique la tasa porcentual."
+        if self.metodo_calculo == "PORCENTAJE" and self.tasa is not None and self.concepto_id and self.concepto.limite_porcentaje is not None and self.tasa > self.concepto.limite_porcentaje:
+            errores["tasa"] = "La tasa excede el límite documentado del concepto."
+        if self.vigente_hasta and self.vigente_desde > self.vigente_hasta:
+            errores["vigente_hasta"] = "La vigencia final no puede preceder a la inicial."
+        if not self.fundamento.strip():
+            errores["fundamento"] = "Documente el fundamento de la deducción particular."
+        if self.empresa_id and self.empleado_id and self.concepto_id and self.vigente_desde:
+            end = self.vigente_hasta or date.max
+            overlaps = type(self).objects.filter(
+                empresa_id=self.empresa_id,
+                empleado_id=self.empleado_id,
+                concepto_id=self.concepto_id,
+                activo=True,
+                vigente_desde__lte=end,
+            ).filter(models.Q(vigente_hasta__isnull=True) | models.Q(vigente_hasta__gte=self.vigente_desde))
+            if self.pk:
+                overlaps = overlaps.exclude(pk=self.pk)
+            if overlaps.exists():
+                errores["vigente_desde"] = "Existe otra asignación activa solapada para este concepto y empleado."
+        if errores:
+            raise ValidationError(errores)
+
+
+class ObligacionMensualNomina(Base):
+    ESTADOS = [("PLANIFICADA", "Planificada"), ("CONCILIADA", "Conciliada"), ("REVISION", "Requiere revisión")]
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT, related_name="obligaciones_mensuales_nomina")
+    concepto = models.ForeignKey(ConceptoNomina, on_delete=models.PROTECT)
+    asignacion = models.ForeignKey(AsignacionConceptoEmpleado, on_delete=models.PROTECT, null=True, blank=True, related_name="obligaciones")
+    ciclo = models.DateField()
+    identidad = models.CharField(max_length=80)
+    importe_mensual = models.DecimalField(max_digits=18, decimal_places=2)
+    programado_q1 = models.DecimalField(max_digits=18, decimal_places=2)
+    programado_q2 = models.DecimalField(max_digits=18, decimal_places=2)
+    distribucion = models.CharField(max_length=10, choices=ConceptoNomina.DISTRIBUCIONES)
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="PLANIFICADA")
+    version = models.PositiveIntegerField(default=1)
+    snapshot = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("empresa", "empleado", "ciclo", "identidad"), name="nomina_obligacion_mensual_identidad_uniq"),
+            models.CheckConstraint(condition=models.Q(importe_mensual__gte=0), name="nomina_obligacion_importe_positivo_ck"),
+        ]
+
+
+class AplicacionObligacionNomina(models.Model):
+    ESTADOS = [("PROVISIONAL", "Provisional"), ("APLICADA", "Aplicada"), ("REVERSADA", "Reversada")]
+    obligacion = models.ForeignKey(ObligacionMensualNomina, on_delete=models.PROTECT, related_name="aplicaciones")
+    nomina = models.ForeignKey("Nomina", on_delete=models.PROTECT, related_name="aplicaciones_obligaciones")
+    detalle = models.ForeignKey("DetalleNominaEmpleado", on_delete=models.PROTECT, null=True, blank=True, related_name="aplicaciones_obligaciones")
+    quincena = models.PositiveSmallIntegerField()
+    programado = models.DecimalField(max_digits=18, decimal_places=2)
+    aplicado = models.DecimalField(max_digits=18, decimal_places=2)
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="PROVISIONAL")
+    clave_operacion = models.CharField(max_length=120)
+    snapshot = models.JSONField(default=dict)
+    aplicado_en = models.DateTimeField(null=True, blank=True)
+    revertido_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("obligacion", "nomina"), name="nomina_aplicacion_obligacion_nomina_uniq"),
+            models.UniqueConstraint(fields=("clave_operacion",), name="nomina_aplicacion_obligacion_clave_uniq"),
+        ]
 
 
 class PrestamoEmpleado(Base):
@@ -135,9 +325,13 @@ class CuotaPrestamoEmpleado(models.Model):
     saldo_anterior = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     saldo_posterior = models.DecimalField(max_digits=18, decimal_places=2, default=0)
     estado = models.CharField(max_length=15, default="PROVISIONAL", choices=[("PROVISIONAL","Provisional"),("APLICADA","Aplicada"),("REVERSADA","Reversada")])
+    periodo_clave = models.CharField(max_length=80, blank=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("prestamo", "nomina"), condition=models.Q(nomina__isnull=False), name="nomina_cuota_prestamo_nomina_uniq")]
+        constraints = [
+            models.UniqueConstraint(fields=("prestamo", "nomina"), condition=models.Q(nomina__isnull=False), name="nomina_cuota_prestamo_nomina_uniq"),
+            models.UniqueConstraint(fields=("prestamo", "periodo_clave"), condition=~models.Q(periodo_clave=""), name="nomina_cuota_prestamo_periodo_uniq"),
+        ]
 
 
 class EmbargoEmpleado(Base):
@@ -279,9 +473,73 @@ class PlantillaDocumentoRRHH(Base):
 
 
 class RegaliaPascual(Base):
+    ESTADOS = [("CALCULADA", "Calculada"), ("APROBADA", "Aprobada"), ("PENDIENTE_PAGO", "Pendiente de pago"), ("PAGADA", "Pagada")]
     empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT)
     anio = models.PositiveIntegerField()
     monto = models.DecimalField(max_digits=18, decimal_places=2)
+    estado = models.CharField(max_length=20, choices=ESTADOS, default="CALCULADA")
+    base_devengada = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    base_inicial = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    base_proyectada = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    total_base = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    duodecima = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    mejora_acordada = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    total_reconocido = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    total_pagado = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    cobertura_desde = models.DateField(null=True, blank=True)
+    cobertura_hasta = models.DateField(null=True, blank=True)
+    regla_version = models.CharField(max_length=40, default="REGALIA_ORDINARIA_ANUAL_V1")
+    tratamiento_fiscal_version = models.CharField(max_length=40, default="REGALIA_FISCAL_PENDIENTE_V1")
+    requiere_revision = models.BooleanField(default=False)
+    motivo_revision = models.TextField(blank=True)
+    snapshot = models.JSONField(default=dict)
+    aprobado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="regalias_aprobadas")
+    aprobado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("empresa", "empleado", "anio"), name="nomina_regalia_empresa_empleado_anio_uniq")]
+
+    @property
+    def pendiente_pago(self):
+        return max(self.total_reconocido - self.total_pagado, 0)
+
+
+class AcumuladoInicialRegalia(Base):
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT, related_name="acumulados_iniciales_regalia")
+    anio = models.PositiveIntegerField()
+    cobertura_desde = models.DateField()
+    cobertura_hasta = models.DateField()
+    importe_elegible = models.DecimalField(max_digits=18, decimal_places=2)
+    descripcion_fuente = models.CharField(max_length=200)
+    soporte = models.FileField(upload_to="nomina/regalia/acumulados/", blank=True)
+    creado_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="acumulados_regalia_creados")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("empresa", "empleado", "anio", "cobertura_desde", "cobertura_hasta"), name="nomina_acumulado_regalia_cobertura_uniq")]
+
+    def clean(self):
+        super().clean()
+        if self.cobertura_desde > self.cobertura_hasta:
+            raise ValidationError({"cobertura_hasta": "La cobertura final no puede preceder a la inicial."})
+        if self.cobertura_desde.year != self.anio or self.cobertura_hasta.year != self.anio:
+            raise ValidationError({"anio": "La cobertura debe permanecer dentro del ejercicio."})
+        if self.empleado_id and self.empresa_id and self.empleado.empresa_id != self.empresa_id:
+            raise ValidationError({"empleado": "El empleado pertenece a otra empresa."})
+
+
+class FuenteRegaliaPascual(models.Model):
+    TIPOS = [("NOMINA", "Nómina"), ("ACUMULADO_INICIAL", "Acumulado inicial"), ("PROYECCION", "Proyección")]
+    regalia = models.ForeignKey(RegaliaPascual, on_delete=models.CASCADE, related_name="fuentes_detalle")
+    tipo = models.CharField(max_length=20, choices=TIPOS)
+    clave_fuente = models.CharField(max_length=120)
+    cobertura_desde = models.DateField()
+    cobertura_hasta = models.DateField()
+    importe_elegible = models.DecimalField(max_digits=18, decimal_places=2)
+    snapshot = models.JSONField(default=dict)
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("regalia", "clave_fuente"), name="nomina_fuente_regalia_clave_uniq")]
 
 
 class HistorialNomina(models.Model):

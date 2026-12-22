@@ -38,6 +38,8 @@ def prepare_loan(loan, *, usuario=None):
 def provision_payroll_loans(*, payroll, employee):
     total = Decimal("0")
     provisions = []
+    if payroll.periodo.naturaleza != "ORDINARIA":
+        return money(total), provisions
     from django.db.models import Q
     loans = PrestamoEmpleado.objects.select_for_update(of=("self",)).filter(
         empresa=payroll.empresa, empleado=employee, estado="ACTIVO", saldo__gt=0
@@ -48,12 +50,35 @@ def provision_payroll_loans(*, payroll, employee):
         paid = loan.cuotas_detalle.filter(estado="APLICADA").count()
         if paid >= loan.cuotas:
             continue
-        amount = money(min(loan.monto_cuota, loan.saldo))
-        quota, _ = CuotaPrestamoEmpleado.objects.update_or_create(
-            prestamo=loan, nomina=payroll,
-            defaults={"numero": paid + 1, "monto": amount, "pagada": False, "fecha": payroll.periodo.hasta,
-                      "saldo_anterior": loan.saldo, "saldo_posterior": money(loan.saldo - amount), "estado": "PROVISIONAL"},
+        amount = money(loan.saldo if paid + 1 == loan.cuotas else min(loan.monto_cuota, loan.saldo))
+        period_key = (
+            f"{payroll.periodo.naturaleza}:{payroll.periodo.desde.isoformat()}:"
+            f"{payroll.periodo.hasta.isoformat()}:{payroll.periodo.quincena or 0}"
         )
+        quota = loan.cuotas_detalle.filter(periodo_clave=period_key).first()
+        if quota:
+            if quota.nomina_id != payroll.pk or quota.estado in {"APLICADA", "REVERSADA"}:
+                continue
+            quota.numero = paid + 1
+            quota.monto = amount
+            quota.pagada = False
+            quota.fecha = payroll.periodo.hasta
+            quota.saldo_anterior = loan.saldo
+            quota.saldo_posterior = money(loan.saldo - amount)
+            quota.save(update_fields=("numero", "monto", "pagada", "fecha", "saldo_anterior", "saldo_posterior"))
+        else:
+            quota = CuotaPrestamoEmpleado.objects.create(
+                prestamo=loan,
+                nomina=payroll,
+                periodo_clave=period_key,
+                numero=paid + 1,
+                monto=amount,
+                pagada=False,
+                fecha=payroll.periodo.hasta,
+                saldo_anterior=loan.saldo,
+                saldo_posterior=money(loan.saldo - amount),
+                estado="PROVISIONAL",
+            )
         total += amount
         provisions.append(quota)
     return money(total), provisions
@@ -68,7 +93,7 @@ def finalize_payroll_loans(payroll):
         quota.estado, quota.pagada = "APLICADA", True
         quota.save(update_fields=["saldo_anterior", "saldo_posterior", "estado", "pagada"])
         loan.saldo = quota.saldo_posterior
-        if loan.saldo == 0 or loan.cuotas_detalle.filter(estado="APLICADA").count() >= loan.cuotas:
+        if loan.saldo == 0:
             loan.estado = "PAGADO"
         loan.save(update_fields=["saldo", "estado"])
 
