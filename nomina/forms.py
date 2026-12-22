@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import Q
@@ -14,6 +16,14 @@ from .models import (
     PeriodoNomina,
     PlantillaDocumentoRRHH,
     PrestamoEmpleado,
+    PagoNomina,
+)
+from tesoreria.models import (
+    Caja,
+    ConciliacionBancaria,
+    CuentaBancariaEmpresa,
+    LineaExtractoBancario,
+    MovimientoTesoreria,
 )
 from .payroll_calendar import validar_configuracion_periodo
 
@@ -218,3 +228,79 @@ class AcumuladoInicialRegaliaForm(TenantForm):
             "cobertura_desde": forms.DateInput(attrs={"type": "date"}),
             "cobertura_hasta": forms.DateInput(attrs={"type": "date"}),
         }
+
+
+class PagoNominaForm(forms.Form):
+    monto = forms.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    fecha = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    metodo = forms.ChoiceField(choices=PagoNomina.METODOS)
+    cuenta = forms.ModelChoiceField(queryset=CuentaBancariaEmpresa.objects.none(), required=False)
+    caja = forms.ModelChoiceField(queryset=Caja.objects.none(), required=False)
+    movimiento_existente = forms.ModelChoiceField(
+        queryset=MovimientoTesoreria.objects.none(), required=False,
+        help_text="Use esta opción solo cuando el egreso ya fue registrado en Tesorería.",
+    )
+    referencia = forms.CharField(max_length=100, required=False)
+    clave_idempotencia = forms.CharField(max_length=180)
+    soporte = forms.FileField(required=False)
+
+    def __init__(self, *args, empresa=None, obligacion=None, **kwargs):
+        if empresa is None or obligacion is None:
+            raise ValueError("PagoNominaForm requiere empresa y obligación.")
+        self.empresa, self.obligacion = empresa, obligacion
+        super().__init__(*args, **kwargs)
+        self.fields["cuenta"].queryset = CuentaBancariaEmpresa.objects.filter(
+            empresa=empresa, activa=True, moneda=obligacion.moneda
+        )
+        self.fields["caja"].queryset = Caja.objects.filter(
+            empresa=empresa, moneda=obligacion.moneda
+        )
+        self.fields["movimiento_existente"].queryset = MovimientoTesoreria.objects.filter(
+            empresa=empresa, tipo="EGRESO", cuenta__moneda=obligacion.moneda
+        ) | MovimientoTesoreria.objects.filter(
+            empresa=empresa, tipo="EGRESO", caja__moneda=obligacion.moneda
+        )
+        for field in self.fields.values():
+            field.widget.attrs.setdefault("class", "form-control")
+
+    def clean(self):
+        data = super().clean()
+        account, cash, movement = data.get("cuenta"), data.get("caja"), data.get("movimiento_existente")
+        selected = sum(bool(item) for item in (account, cash, movement))
+        if selected != 1:
+            raise forms.ValidationError(
+                "Seleccione exactamente una cuenta, caja o movimiento existente."
+            )
+        if movement:
+            data["metodo"] = "MOVIMIENTO_EXISTENTE"
+        elif data.get("metodo") == "MOVIMIENTO_EXISTENTE":
+            self.add_error("movimiento_existente", "Seleccione el movimiento existente.")
+        if data.get("monto") and data["monto"] > self.obligacion.saldo_pendiente:
+            self.add_error("monto", "El pago excede el saldo pendiente.")
+        return data
+
+
+class ReversionPagoNominaForm(forms.Form):
+    motivo = forms.CharField(widget=forms.Textarea(attrs={"rows": 3}), min_length=5)
+
+
+class ConciliacionPagoNominaForm(forms.Form):
+    conciliacion = forms.ModelChoiceField(queryset=ConciliacionBancaria.objects.none())
+    linea_extracto = forms.ModelChoiceField(queryset=LineaExtractoBancario.objects.none())
+
+    def __init__(self, *args, empresa=None, pago=None, **kwargs):
+        if empresa is None or pago is None:
+            raise ValueError("ConciliacionPagoNominaForm requiere empresa y pago.")
+        super().__init__(*args, **kwargs)
+        movimiento = pago.movimiento_tesoreria
+        cuenta_id = getattr(movimiento, "cuenta_id", None)
+        self.fields["conciliacion"].queryset = ConciliacionBancaria.objects.filter(
+            empresa=empresa, cuenta_id=cuenta_id, estado="BORRADOR"
+        )
+        self.fields["linea_extracto"].queryset = LineaExtractoBancario.objects.filter(
+            importacion__empresa=empresa,
+            importacion__cuenta_id=cuenta_id,
+            estado="PENDIENTE",
+        )
+        for field in self.fields.values():
+            field.widget.attrs.setdefault("class", "form-control")

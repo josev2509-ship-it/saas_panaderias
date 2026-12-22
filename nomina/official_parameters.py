@@ -123,6 +123,12 @@ def parse_dgii(content):
         "416220.01", "416220.01", "624329.01", "624329.01", "867123.00", "867123.01", "867123.01"
     ):
         raise ValidationError("La escala DGII cambió de estructura o límites y requiere revisión del motor.")
+    known_endpoint_discrepancy = (exempt_page, end_15) == ("416220.01", "624329.01")
+    if not known_endpoint_discrepancy:
+        raise ValidationError(
+            "Los límites superiores publicados por DGII no coinciden con la evidencia HTML conocida; "
+            "requieren revisión manual."
+        )
     scale = [
         {"desde": "0.00", "hasta": str(Decimal(start_15) - Decimal("0.01")), "fijo": "0.00", "tasa": "0.00", "excedente": "0.00"},
         {"desde": start_15, "hasta": str(Decimal(start_20) - Decimal("0.01")), "fijo": "0.00", "tasa": str(Decimal(rate_15) / 100), "excedente": excess_15},
@@ -136,6 +142,12 @@ def parse_dgii(content):
         "vigente_desde": date(2026, 1, 1),
         "payload": {"escala_isr": scale},
         "evidencia_hash": hashlib.sha256(content).hexdigest(),
+        "requiere_revision": True,
+        "mensaje_revision": (
+            "La página HTML muestra .01 como límite superior, mientras el catálogo oficial "
+            "normalizado usa .00 para evitar solapamiento. Se conserva la evidencia y no se "
+            "adopta automáticamente."
+        ),
     }
 
 
@@ -168,7 +180,11 @@ def search_official_updates(*, empresa, usuario, fetcher=fetch_official_url):
                 payload=result["payload"],
                 contenido_hash=payload_hash,
                 evidencia_hash=result["evidencia_hash"],
-                estado=_proposal_state(current, result["payload"]) if current else "PENDIENTE",
+                estado=(
+                    "CONFLICTO" if result.get("requiere_revision") else
+                    _proposal_state(current, result["payload"]) if current else "PENDIENTE"
+                ),
+                mensaje=result.get("mensaje_revision", ""),
             )
             created.append(proposal)
         except ValidationError as exc:

@@ -26,7 +26,7 @@ def _field_for_user(request, name):
     from comercial.models_o2c4 import EvidenciaEntrega
     from conduces.models import Empresa, Factura
     from documentos.models import Documento
-    from nomina.models import PrestamoEmpleado, ReciboNomina
+    from nomina.models import PagoNomina, PrestamoEmpleado, ReciboNomina
     from rrhh.models import DocumentoEmpleado, Empleado
 
     lookups = [
@@ -36,6 +36,7 @@ def _field_for_user(request, name):
         (DocumentoEmpleado, "archivo", {"empresa": empresa}, "rrhh.view_documentoempleado"),
         (PrestamoEmpleado, "documento_soporte", {"empresa": empresa}, "nomina.view_prestamoempleado"),
         (ReciboNomina, "archivo", {"detalle__nomina__empresa": empresa}, "nomina.view_recibonomina"),
+        (PagoNomina, "soporte", {"empresa": empresa}, "nomina.view_pagonomina"),
         (Factura, "xml_ecf", {"empresa": empresa}, "conduces.view_factura"),
         (Factura, "pdf_ecf_externo", {"empresa": empresa}, "conduces.view_factura"),
         (ProductoComercial, "imagen", {"empresa": empresa}, "comercial.view_productocomercial"),

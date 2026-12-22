@@ -431,6 +431,11 @@ class ReciboNomina(models.Model):
     numero = models.CharField(max_length=30)
     archivo = models.FileField(upload_to="nomina/recibos/", blank=True)
     snapshot = models.JSONField(default=dict)
+    contenido_hash = models.CharField(max_length=64, blank=True)
+    generado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="recibos_nomina_generados",
+    )
     generado_en = models.DateTimeField(auto_now=True)
 
 
@@ -540,6 +545,176 @@ class FuenteRegaliaPascual(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=("regalia", "clave_fuente"), name="nomina_fuente_regalia_clave_uniq")]
+
+
+class ObligacionPagoNomina(Base):
+    ORIGENES = [("NOMINA", "Nómina ordinaria"), ("REGALIA", "Regalía pascual")]
+    ESTADOS = [
+        ("PENDIENTE", "Pendiente"),
+        ("PARCIAL", "Parcialmente pagada"),
+        ("PAGADA", "Pagada"),
+        ("SIN_DESEMBOLSO", "Sin desembolso al empleado"),
+        ("EXCESO", "Exceso por resolver"),
+        ("BLOQUEADA", "Bloqueada"),
+    ]
+
+    empleado = models.ForeignKey(
+        "rrhh.Empleado", on_delete=models.PROTECT, related_name="obligaciones_pago_nomina"
+    )
+    origen_tipo = models.CharField(max_length=10, choices=ORIGENES)
+    detalle_nomina = models.OneToOneField(
+        DetalleNominaEmpleado, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="obligacion_pago",
+    )
+    regalia = models.OneToOneField(
+        RegaliaPascual, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="obligacion_pago",
+    )
+    moneda = models.ForeignKey("catalogos.MonedaEmpresa", on_delete=models.PROTECT)
+    importe_reconocido = models.DecimalField(max_digits=18, decimal_places=2)
+    importe_pagado = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="PENDIENTE")
+    snapshot = models.JSONField(default=dict)
+    asiento_reconocimiento_id = models.PositiveBigIntegerField(null=True, blank=True)
+    provision_reconocida = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    diferencia_reconocida = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    incidencia = models.TextField(blank=True)
+    reconocida_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="obligaciones_nomina_reconocidas",
+    )
+    reconocida_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(origen_tipo="NOMINA", detalle_nomina__isnull=False, regalia__isnull=True)
+                    | models.Q(origen_tipo="REGALIA", detalle_nomina__isnull=True, regalia__isnull=False)
+                ),
+                name="nomina_obligacion_pago_origen_xor_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(importe_reconocido__gte=0),
+                name="nomina_obligacion_reconocido_no_neg_ck",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(importe_pagado__gte=0),
+                name="nomina_obligacion_pagado_no_neg_ck",
+            ),
+        ]
+        permissions = [
+            ("reconocer_obligacion_pago", "Puede reconocer obligaciones de nómina"),
+        ]
+
+    @property
+    def saldo_pendiente(self):
+        return self.importe_reconocido - self.importe_pagado
+
+
+class PagoNomina(Base):
+    METODOS = [
+        ("TRANSFERENCIA", "Transferencia"),
+        ("CHEQUE", "Cheque"),
+        ("EFECTIVO", "Efectivo"),
+        ("MOVIMIENTO_EXISTENTE", "Movimiento de tesorería existente"),
+    ]
+    ESTADOS = [("EFECTIVO", "Efectivo"), ("REVERSADO", "Reversado")]
+
+    obligacion = models.ForeignKey(
+        ObligacionPagoNomina, on_delete=models.PROTECT, related_name="pagos"
+    )
+    monto = models.DecimalField(max_digits=18, decimal_places=2)
+    fecha = models.DateField()
+    moneda = models.ForeignKey("catalogos.MonedaEmpresa", on_delete=models.PROTECT)
+    metodo = models.CharField(max_length=24, choices=METODOS)
+    cuenta = models.ForeignKey(
+        "tesoreria.CuentaBancariaEmpresa", on_delete=models.PROTECT,
+        null=True, blank=True, related_name="pagos_nomina",
+    )
+    caja = models.ForeignKey(
+        "tesoreria.Caja", on_delete=models.PROTECT,
+        null=True, blank=True, related_name="pagos_nomina",
+    )
+    movimiento_tesoreria = models.ForeignKey(
+        "tesoreria.MovimientoTesoreria", on_delete=models.PROTECT,
+        null=True, blank=True, related_name="pagos_nomina_aplicados",
+    )
+    movimiento_reverso = models.ForeignKey(
+        "tesoreria.MovimientoTesoreria", on_delete=models.PROTECT,
+        null=True, blank=True, related_name="reversos_pago_nomina",
+    )
+    referencia = models.CharField(max_length=100, blank=True)
+    soporte = models.FileField(upload_to="nomina/pagos/soportes/", blank=True)
+    clave_idempotencia = models.CharField(max_length=180)
+    contenido_hash = models.CharField(max_length=64)
+    estado = models.CharField(max_length=15, choices=ESTADOS, default="EFECTIVO")
+    asiento_pago_id = models.PositiveBigIntegerField(null=True, blank=True)
+    asiento_reverso_id = models.PositiveBigIntegerField(null=True, blank=True)
+    documento_id = models.PositiveBigIntegerField(null=True, blank=True)
+    documento_hash = models.CharField(max_length=64, blank=True)
+    documento_generado_en = models.DateTimeField(null=True, blank=True)
+    registrado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="pagos_nomina_registrados"
+    )
+    registrado_en = models.DateTimeField(auto_now_add=True)
+    reversado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="pagos_nomina_reversados",
+    )
+    reversado_en = models.DateTimeField(null=True, blank=True)
+    motivo_reversion = models.TextField(blank=True)
+    snapshot = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("empresa", "clave_idempotencia"), name="nomina_pago_empresa_idem_uniq"
+            ),
+            models.CheckConstraint(condition=models.Q(monto__gt=0), name="nomina_pago_monto_positivo_ck"),
+        ]
+        permissions = [
+            ("registrar_pago_nomina", "Puede registrar pagos de nómina"),
+            ("asociar_pago_nomina", "Puede asociar pagos de tesorería existentes"),
+            ("revertir_pago_nomina", "Puede revertir pagos de nómina"),
+            ("conciliar_pago_nomina", "Puede conciliar pagos de nómina"),
+            ("generar_comprobante_pago_nomina", "Puede generar comprobantes de pago de nómina"),
+        ]
+
+
+class AplicacionMovimientoPagoNomina(models.Model):
+    pago = models.OneToOneField(
+        PagoNomina, on_delete=models.PROTECT, related_name="aplicacion_movimiento"
+    )
+    movimiento = models.ForeignKey(
+        "tesoreria.MovimientoTesoreria", on_delete=models.PROTECT,
+        related_name="aplicaciones_pago_nomina",
+    )
+    monto = models.DecimalField(max_digits=18, decimal_places=2)
+    origen = models.CharField(
+        max_length=12, choices=[("GENERADO", "Generado"), ("EXISTENTE", "Existente")]
+    )
+    creado_en = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(monto__gt=0), name="nomina_aplic_mov_monto_positivo_ck"
+            ),
+        ]
+
+
+class HistorialPagoNomina(models.Model):
+    pago = models.ForeignKey(PagoNomina, on_delete=models.PROTECT, related_name="historial")
+    evento = models.CharField(max_length=30)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    motivo = models.TextField(blank=True)
+    datos = models.JSONField(default=dict)
+    fecha = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        default_permissions = ("view",)
+        ordering = ("fecha", "pk")
 
 
 class HistorialNomina(models.Model):

@@ -5,7 +5,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.core.files.base import ContentFile
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -19,6 +19,7 @@ from rrhh.access import gestion_humana_requerida
 from rrhh.models import Empleado, HistorialLaboral, SolicitudDocumentoRRHH
 from documentos.models import TipoDocumento
 from documentos.services import crear_documento_asociado
+from core.application.operation_context import OperationContext
 
 from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, payroll_xlsx, payslip_pdf, payslips_zip, regalia_pdf, settlement_pdf
 from .deduction_services import finalize_payroll_obligations
@@ -33,6 +34,9 @@ from .forms import (
     PlantillaDocumentoForm,
     PrestamoForm,
     RegaliaCalculoForm,
+    ConciliacionPagoNominaForm,
+    PagoNominaForm,
+    ReversionPagoNominaForm,
 )
 from .loan_services import finalize_payroll_loans, loan_totals, prepare_loan
 from .labor_settlement import calculate_settlement
@@ -51,7 +55,21 @@ from .models import (
     PlantillaDocumentoRRHH,
     PrestamoEmpleado,
     RegaliaPascual,
+    ObligacionPagoNomina,
+    PagoNomina,
+    ReciboNomina,
 )
+from .payment_services import (
+    archive_approved_payslip,
+    ensure_payroll_obligation,
+    ensure_regalia_obligation,
+    generate_payment_document,
+    recognize_obligation,
+    reconcile_payment,
+    register_payment,
+    reverse_payment,
+)
+from documentos.models import Documento
 from .official_parameters import apply_official_update, search_official_updates
 from .parameter_catalog import content_hash, ensure_offline_catalog, normalized_parameter_payload
 from .payroll_engine import resumen_ciclo_quincenal
@@ -67,6 +85,13 @@ def _e(request):
 
 def _audit(request, obj, description, before=None, after=None):
     return registrar_evento(empresa=_e(request), usuario=request.user, request=request, objeto=obj, modulo="nomina", accion=EventoAuditoria.Accion.EDITAR if before else EventoAuditoria.Accion.CREAR, descripcion=description, datos_anteriores=before, datos_nuevos=after)
+
+
+def _operation_context(request, *, key=""):
+    return OperationContext(
+        empresa=_e(request), usuario=request.user, request=request,
+        clave_idempotente=key, origen="nomina.web",
+    )
 
 
 @login_required
@@ -127,11 +152,15 @@ def detalle(request, pk):
 def empleado_detalle(request, pk, detalle_id):
     payroll = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
     detail = get_object_or_404(DetalleNominaEmpleado.objects.select_related("empleado__puesto", "nomina__periodo"), nomina=payroll, pk=detalle_id)
+    obligation = ObligacionPagoNomina.objects.filter(
+        empresa=_e(request), detalle_nomina=detail
+    ).prefetch_related("pagos__historial").first()
     return render(request, "nomina/empleado_detalle.html", {
         "nomina": payroll,
         "detalle": detail,
         "lineas": detail.lineas.select_related("concepto"),
         "obligaciones": detail.aplicaciones_obligaciones.select_related("obligacion__concepto").order_by("obligacion__concepto__prioridad", "pk"),
+        "obligacion_pago": obligation,
     })
 
 
@@ -158,7 +187,7 @@ def panel(request, pk, seccion):
 def estado(request, pk):
     obj = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
     new = request.POST.get("estado", "").upper()
-    transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA", "PAGADA"}}
+    transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA"}}
     if new not in transitions.get(obj.estado, set()):
         return HttpResponse("Transición no permitida.", status=400)
     if new == "APROBADA" and obj.incidencias_calculo.filter(bloqueante=True).exists():
@@ -168,7 +197,7 @@ def estado(request, pk):
     previous = obj.estado
     obj.estado = new
     obj.save(update_fields=["estado"])
-    if new in {"CERRADA", "PAGADA"}:
+    if new == "CERRADA":
         finalize_payroll_loans(obj)
         finalize_payroll_obligations(obj)
     HistorialNomina.objects.create(nomina=obj, estado_anterior=previous, estado_nuevo=new)
@@ -582,9 +611,13 @@ def regalia_calcular(request):
 @gestion_humana_requerida("nomina.view_regaliapascual")
 def regalia_detalle(request, pk):
     item = get_object_or_404(RegaliaPascual.objects.select_related("empleado"), empresa=_e(request), pk=pk)
+    obligation = ObligacionPagoNomina.objects.filter(
+        empresa=_e(request), regalia=item
+    ).prefetch_related("pagos__historial").first()
     return render(request, "nomina/regalia_detalle.html", {
         "obj": item,
         "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
+        "obligacion_pago": obligation,
     })
 
 
@@ -633,3 +666,187 @@ def acumulado_regalia_crear(request):
         "titulo": "Registrar acumulado inicial de regalía",
         "volver_url": reverse("nomina:regalias"),
     })
+
+
+def _service_error(request, error, redirect_name, **kwargs):
+    messages.error(request, "; ".join(getattr(error, "messages", [str(error)])))
+    return redirect(redirect_name, **kwargs)
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.reconocer_obligacion_pago")
+def reconocer_pago_nomina(request, pk, detalle_id):
+    payroll = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
+    detail = get_object_or_404(DetalleNominaEmpleado, nomina=payroll, pk=detalle_id)
+    try:
+        obligation = ensure_payroll_obligation(context=_operation_context(request), detail=detail)
+        obligation = recognize_obligation(context=_operation_context(request), obligation=obligation)
+    except ValidationError as error:
+        return _service_error(request, error, "nomina:empleado_detalle", pk=pk, detalle_id=detalle_id)
+    if obligation.incidencia:
+        messages.warning(request, obligation.incidencia)
+    else:
+        messages.success(request, "Obligación reconocida sin registrar todavía un pago.")
+    return redirect("nomina:empleado_detalle", pk=pk, detalle_id=detalle_id)
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.reconocer_obligacion_pago")
+def reconocer_pago_regalia(request, pk):
+    item = get_object_or_404(RegaliaPascual, empresa=_e(request), pk=pk)
+    try:
+        obligation = ensure_regalia_obligation(context=_operation_context(request), regalia=item)
+        obligation = recognize_obligation(context=_operation_context(request), obligation=obligation)
+    except ValidationError as error:
+        return _service_error(request, error, "nomina:regalia_detalle", pk=pk)
+    if obligation.incidencia:
+        messages.warning(request, obligation.incidencia)
+    else:
+        messages.success(request, "Obligación de regalía reconocida; el pago sigue pendiente.")
+    return redirect("nomina:regalia_detalle", pk=pk)
+
+
+@login_required
+@gestion_humana_requerida("nomina.registrar_pago_nomina")
+def pago_crear(request, obligation_id):
+    obligation = get_object_or_404(
+        ObligacionPagoNomina.objects.select_related(
+            "moneda", "empleado", "detalle_nomina__nomina", "regalia"
+        ),
+        pk=obligation_id, empresa=_e(request),
+    )
+    form = PagoNominaForm(
+        request.POST or None, request.FILES or None, empresa=_e(request), obligacion=obligation,
+        initial={"monto": obligation.saldo_pendiente, "fecha": timezone.localdate()},
+    )
+    if request.method == "POST" and form.is_valid():
+        data = form.cleaned_data
+        try:
+            payment = register_payment(
+                context=_operation_context(request, key=data["clave_idempotencia"]),
+                obligation=obligation, amount=data["monto"], date=data["fecha"],
+                method=data["metodo"], idempotency_key=data["clave_idempotencia"],
+                reference=data["referencia"], account=data["cuenta"], cash=data["caja"],
+                existing_movement=data["movimiento_existente"], support=data["soporte"],
+            )
+        except ValidationError as error:
+            form.add_error(None, error)
+        else:
+            messages.success(request, "Pago registrado y trazado en tesorería.")
+            return redirect("nomina:pago_detalle", pk=payment.pk)
+    return render(request, "nomina/pago_form.html", {"form": form, "obligacion": obligation})
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_pagonomina")
+def pago_detalle(request, pk):
+    payment = get_object_or_404(
+        PagoNomina.objects.select_related(
+            "obligacion__empleado", "obligacion__detalle_nomina__nomina",
+            "obligacion__regalia", "movimiento_tesoreria", "movimiento_reverso",
+        ).prefetch_related("historial"),
+        pk=pk, empresa=_e(request),
+    )
+    return render(request, "nomina/pago_detalle.html", {
+        "pago": payment,
+        "reversion_form": ReversionPagoNominaForm(),
+        "conciliacion_form": ConciliacionPagoNominaForm(
+            empresa=_e(request), pago=payment
+        ) if payment.movimiento_tesoreria_id and not payment.movimiento_tesoreria.conciliado else None,
+    })
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.revertir_pago_nomina")
+def pago_revertir(request, pk):
+    payment = get_object_or_404(PagoNomina, pk=pk, empresa=_e(request))
+    form = ReversionPagoNominaForm(request.POST)
+    if form.is_valid():
+        try:
+            reverse_payment(
+                context=_operation_context(request), payment=payment,
+                reason=form.cleaned_data["motivo"],
+            )
+        except ValidationError as error:
+            return _service_error(request, error, "nomina:pago_detalle", pk=pk)
+        messages.success(request, "Pago revertido mediante movimientos compensatorios.")
+    else:
+        messages.error(request, "Indique un motivo válido para la reversión.")
+    return redirect("nomina:pago_detalle", pk=pk)
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.conciliar_pago_nomina")
+def pago_conciliar(request, pk):
+    payment = get_object_or_404(
+        PagoNomina.objects.select_related("movimiento_tesoreria"), pk=pk, empresa=_e(request)
+    )
+    form = ConciliacionPagoNominaForm(request.POST, empresa=_e(request), pago=payment)
+    if form.is_valid():
+        try:
+            reconcile_payment(
+                context=_operation_context(request), payment=payment,
+                reconciliation=form.cleaned_data["conciliacion"],
+                statement_line_id=form.cleaned_data["linea_extracto"].pk,
+            )
+        except ValidationError as error:
+            return _service_error(request, error, "nomina:pago_detalle", pk=pk)
+        messages.success(request, "Pago conciliado con la línea bancaria seleccionada.")
+    else:
+        messages.error(request, "La conciliación o línea bancaria no es válida para este pago.")
+    return redirect("nomina:pago_detalle", pk=pk)
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.generar_comprobante_pago_nomina")
+def pago_generar_documento(request, pk):
+    payment = get_object_or_404(PagoNomina, pk=pk, empresa=_e(request))
+    try:
+        generate_payment_document(context=_operation_context(request), payment=payment)
+    except ValidationError as error:
+        return _service_error(request, error, "nomina:pago_detalle", pk=pk)
+    messages.success(request, "Comprobante privado generado y conservado.")
+    return redirect("nomina:pago_detalle", pk=pk)
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_pagonomina")
+def pago_documento(request, pk):
+    payment = get_object_or_404(PagoNomina, pk=pk, empresa=_e(request))
+    document = get_object_or_404(Documento, pk=payment.documento_id, empresa=_e(request))
+    return FileResponse(
+        document.archivo.open("rb"), as_attachment=request.GET.get("download") == "1",
+        filename=document.nombre_original,
+    )
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.change_nomina")
+def volante_archivar(request, pk, detalle_id):
+    payroll = get_object_or_404(Nomina, pk=pk, empresa=_e(request))
+    detail = get_object_or_404(DetalleNominaEmpleado, pk=detalle_id, nomina=payroll)
+    try:
+        archive_approved_payslip(context=_operation_context(request), detail=detail)
+    except ValidationError as error:
+        return _service_error(request, error, "nomina:empleado_detalle", pk=pk, detalle_id=detalle_id)
+    messages.success(request, "Volante aprobado archivado desde su snapshot histórico.")
+    return redirect("nomina:empleado_detalle", pk=pk, detalle_id=detalle_id)
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_nomina")
+def volante_archivado(request, pk, detalle_id):
+    receipt = get_object_or_404(
+        ReciboNomina.objects.select_related("detalle__nomina"),
+        detalle_id=detalle_id, detalle__nomina_id=pk, detalle__nomina__empresa=_e(request),
+    )
+    return FileResponse(
+        receipt.archivo.open("rb"), as_attachment=request.GET.get("download") == "1",
+        filename=f"{receipt.numero}.pdf",
+    )

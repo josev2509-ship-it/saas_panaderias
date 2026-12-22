@@ -87,6 +87,45 @@ def payslip_pdf(detail):
     return _build_pdf("Volante de pago", detail.nomina.empresa, story)
 
 
+def payment_receipt_pdf(payment):
+    """Builds the private, immutable receipt from the payment snapshot."""
+    styles = getSampleStyleSheet()
+    obligation = payment.obligacion
+    employee = obligation.empleado
+    origin = obligation.snapshot
+    source_label = (
+        f"Nómina {origin.get('numero', '—')}"
+        if obligation.origen_tipo == "NOMINA"
+        else f"Regalía pascual {origin.get('anio', '—')}"
+    )
+    rows = [
+        ["Dato", "Valor"],
+        ["Empleado", f"{employee.codigo} · {employee.nombres} {employee.apellidos}"],
+        ["Origen", source_label],
+        ["Fecha efectiva", payment.fecha.strftime("%d/%m/%Y")],
+        ["Método", payment.get_metodo_display()],
+        ["Referencia", payment.referencia or "—"],
+        ["Movimiento de tesorería", str(payment.movimiento_tesoreria_id or "—")],
+        ["Importe pagado", _money(payment.monto)],
+        ["Estado", payment.get_estado_display()],
+    ]
+    story = [
+        Paragraph("Documento privado. No es un comprobante fiscal.", styles["Normal"]),
+        Paragraph(
+            "Este comprobante acredita únicamente el pago registrado y no sustituye el volante "
+            "de nómina ni el cálculo anual de regalía.",
+            styles["Normal"],
+        ),
+        Spacer(1, 4 * mm),
+        _styled_table(rows, [55 * mm, 110 * mm]),
+        Spacer(1, 14 * mm),
+        Paragraph("Firma del empleado: ____________________________________", styles["Normal"]),
+        Spacer(1, 8 * mm),
+        Paragraph("Autorizado por: _________________________________________", styles["Normal"]),
+    ]
+    return _build_pdf(f"Comprobante privado de pago #{payment.pk}", payment.empresa, story)
+
+
 def payroll_pdf(payroll):
     styles = getSampleStyleSheet()
     rows = [["Empleado", "Bruto", "AFP", "SFS", "ISR", "Otros desc.", "Neto"]]

@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% load humanize %}{% block content %}
+<section class="el-page"><header class="el-page-header"><div><nav class="el-breadcrumbs">Nómina / Pagos</nav><h1>Registrar pago</h1><p>{{ obligacion.empleado }} · {{ obligacion.get_origen_tipo_display }}</p></div></header>
+<div class="ds-kpi-grid"><article class="ds-kpi"><span>Reconocido</span><strong>RD$ {{ obligacion.importe_reconocido|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pagado</span><strong>RD$ {{ obligacion.importe_pagado|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pendiente</span><strong>RD$ {{ obligacion.saldo_pendiente|floatformat:2|intcomma }}</strong></article></div>
+<article class="ds-card"><p class="ds-help">El pago directo crea un egreso real en tesorería. Si el egreso ya existe, selecciónelo y no se generará otro.</p><form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button class="ds-btn" type="submit">Registrar pago efectivo</button></form></article></section>
+{% endblock %}
