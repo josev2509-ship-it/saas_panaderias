@@ -9,7 +9,7 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('catalogos', '0002_tasacambio'),
-        ('conduces', '0049_roles_empresariales'),
+        ('conduces', '0048_alter_comprobantefiscal_tipo'),
         ('nomina', '0009_cuotaprestamoempleado_periodo_clave_and_more'),
         ('rrhh', '0009_puesto_activo_puesto_rrhh_puesto_empresa_codigo_uniq'),
         ('tesoreria', '0002_importacionextractobancario_lineaextractobancario_and_more'),
