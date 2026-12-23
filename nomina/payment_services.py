@@ -200,9 +200,12 @@ def _rule_accounts(context, event, keys):
 @transaction.atomic
 def recognize_obligation(*, context, obligation):
     _require(context, "nomina.reconocer_obligacion_pago")
-    obligation = ObligacionPagoNomina.objects.select_for_update().select_related(
+    obligation = ObligacionPagoNomina.objects.select_related(
         "detalle_nomina__nomina__periodo", "regalia", "empleado", "moneda"
-    ).get(pk=obligation.pk, empresa=context.empresa)
+    ).select_for_update(of=("self",)).get(
+        pk=obligation.pk,
+        empresa=context.empresa,
+    )
     if obligation.asiento_reconocimiento_id:
         return obligation
     try:
@@ -399,7 +402,7 @@ def register_payment(
     if amount > balance:
         raise ValidationError("El pago excede el saldo pendiente.")
     if existing_movement:
-        existing_movement = MovimientoTesoreria.objects.select_for_update().select_related(
+        existing_movement = MovimientoTesoreria.objects.select_for_update(of=("self",)).select_related(
             "cuenta__moneda", "caja__moneda"
         ).get(pk=existing_movement.pk, empresa=context.empresa, tipo="EGRESO")
         if _movement_currency(existing_movement) != obligation.moneda:
@@ -480,7 +483,7 @@ def reverse_payment(*, context, payment, reason):
     _require(context, "nomina.revertir_pago_nomina")
     if not reason.strip():
         raise ValidationError("El motivo de reversión es obligatorio.")
-    payment = PagoNomina.objects.select_for_update().select_related(
+    payment = PagoNomina.objects.select_for_update(of=("self",)).select_related(
         "obligacion__regalia", "movimiento_tesoreria"
     ).get(pk=payment.pk, empresa=context.empresa)
     if payment.estado == "REVERSADO":
@@ -534,7 +537,7 @@ def reverse_payment(*, context, payment, reason):
 @transaction.atomic
 def reconcile_payment(*, context, payment, reconciliation, statement_line_id):
     _require(context, "nomina.conciliar_pago_nomina")
-    payment = PagoNomina.objects.select_for_update().select_related("movimiento_tesoreria").get(
+    payment = PagoNomina.objects.select_for_update(of=("self",)).select_related("movimiento_tesoreria").get(
         pk=payment.pk, empresa=context.empresa, estado="EFECTIVO"
     )
     if not payment.movimiento_tesoreria_id:
@@ -567,7 +570,7 @@ def unreconcile_payment(*, context, payment, statement_line_id, reason):
 @transaction.atomic
 def generate_payment_document(*, context, payment):
     _require(context, "nomina.generar_comprobante_pago_nomina")
-    payment = PagoNomina.objects.select_for_update().select_related(
+    payment = PagoNomina.objects.select_for_update(of=("self",)).select_related(
         "obligacion__empleado", "obligacion__detalle_nomina__nomina", "obligacion__regalia"
     ).get(pk=payment.pk, empresa=context.empresa)
     if payment.documento_id:

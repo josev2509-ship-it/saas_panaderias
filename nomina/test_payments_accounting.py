@@ -438,6 +438,7 @@ class PayrollPaymentsAccountingTests(TestCase):
     def test_payroll_and_regalia_origins_remain_distinct_even_with_numeric_ids(self):
         payroll_obligation = self.obligation()
         regalia = RegaliaPascual.objects.create(
+            pk=self.detail.pk,
             empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
             estado="PENDIENTE_PAGO", total_base=Decimal("360000.00"),
             duodecima=Decimal("30000.00"), total_reconocido=Decimal("30000.00"),
