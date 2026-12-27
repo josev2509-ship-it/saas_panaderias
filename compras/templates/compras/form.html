@@ -1,6 +1,20 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% load static %}
+{% block extra_head %}{{ block.super }}<link rel="stylesheet" href="{% static 'contactos/forms.css' %}">{% endblock %}
 {% block content %}<div class="ds-page ds-page--narrow">
-{% include "components/page_header.html" with title="Proveedor" subtitle="Identidad, condiciones comerciales, riesgo y fiscalidad" %}
-<form method="post" class="ds-card">{% csrf_token %}{{ form.non_field_errors }}
-{% for field in form %}<div class="form-group"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}{{ field.errors }}</div>{% endfor %}
+{% include "components/page_header.html" with title="Proveedor" subtitle="Datos básicos, identidad y condiciones comerciales" %}
+<form method="post" class="ds-card" novalidate>{% csrf_token %}{{ form.non_field_errors }}
+<section class="contact-form-section" aria-labelledby="proveedor-basico"><h2 id="proveedor-basico">Datos básicos</h2><div class="contact-basic-grid">
+{% for field in basic_fields %}<div class="form-group"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}{{ field.errors }}</div>{% endfor %}
+</div></section>
+<section class="identity-lookup" data-contact-identity data-endpoint="{% url 'compras:consultar_identificacion' %}" data-id-input="id_rnc_identificacion" data-type-input="id_tipo_identificacion" data-company-id="{{ empresa.pk }}">
+<h2>Consultar identificación</h2><p>La fuente configurada se consulta para revisión. No crea el proveedor ni reemplaza campos escritos hasta que se seleccione “Aplicar”.</p>
+<div class="identity-lookup__actions"><button type="button" class="btn btn-secondary" data-identity-query>Consultar fuente configurada</button></div>
+<div class="identity-status" data-identity-status role="status" aria-live="polite" hidden></div>
+<div class="identity-preview" data-identity-preview hidden><h3>Vista previa</h3><div data-identity-rows></div><button type="button" class="btn btn-secondary" data-identity-apply>Aplicar datos elegidos</button></div>
+<script type="application/json" data-identity-field-map>{"razon_social":"id_razon_social","nombre_comercial":"id_nombre_comercial","actividad_economica":"id_actividad_economica","telefono":"id_telefono","correo":"id_correo","pais":"id_pais","sitio_web":"id_sitio_web"}</script>
+</section>
+<details class="contact-advanced" {% if advanced_has_errors %}open{% endif %}><summary>Opciones avanzadas{% if advanced_has_errors %} — revise los errores{% endif %}</summary><div class="contact-basic-grid">
+{% for field in advanced_fields %}<div class="form-group"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{% if field.help_text %}<small>{{ field.help_text }}</small>{% endif %}{{ field.errors }}</div>{% endfor %}
+</div></details>
 <div class="ds-actions"><button class="btn btn-primary">Guardar</button><a class="btn btn-secondary" href="{% if objeto %}{% url 'compras:detalle' objeto.pk %}{% else %}{% url 'compras:lista' %}{% endif %}">Cancelar</a></div></form></div>{% endblock %}
+{% block extra_scripts %}{{ block.super }}<script src="{% static 'contactos/identity_lookup.js' %}" defer></script>{% endblock %}

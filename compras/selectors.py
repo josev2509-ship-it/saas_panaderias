@@ -1,5 +1,7 @@
 from django.db.models import Count, Q, Sum
+from django.core.exceptions import ValidationError
 
+from .domain.identity import normalizar_identificacion
 from .models import Proveedor, SolicitudCompra
 
 
@@ -8,7 +10,11 @@ def proveedores_empresa(*,empresa,filtros=None):
     filtros=filtros or {}
     if filtros.get("q"):
         q=filtros["q"]
-        qs=qs.filter(Q(codigo__icontains=q)|Q(razon_social__icontains=q)|Q(nombre_comercial__icontains=q)|Q(rnc_normalizado__icontains=q))
+        criterio=Q(codigo__icontains=q)|Q(razon_social__icontains=q)|Q(nombre_comercial__icontains=q)|Q(rnc_identificacion__icontains=q)
+        try:normalizada=normalizar_identificacion(q)
+        except ValidationError:normalizada=""
+        if normalizada:criterio|=Q(rnc_normalizado__icontains=normalizada)
+        qs=qs.filter(criterio)
     for campo in ("estado","categoria","nivel_riesgo","moneda_habitual","condicion_pago"):
         if filtros.get(campo): qs=qs.filter(**{campo:filtros[campo]})
     for campo in ("documentacion_completa","es_proveedor_critico","es_preferido"):

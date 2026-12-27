@@ -1,6 +1,11 @@
 from django import forms
+from django.core.exceptions import ValidationError
 
 from catalogos.models import Almacen, CentroCosto, CondicionPago, Impuesto, MonedaEmpresa, TipoCompra, UnidadMedida
+from core.contact_identity import (
+    TIPOS_IDENTIFICACION, inferir_tipo_identificacion,
+    normalizar_identificacion, validar_identificacion,
+)
 from inventario.models import ProductoInventario
 from .models import (
     CategoriaProveedor, ContactoProveedor, CuentaBancariaProveedor,
@@ -28,11 +33,47 @@ class ScopedForm(forms.ModelForm):
 
 
 class ProveedorForm(ScopedForm):
+    tipo_identificacion=forms.ChoiceField(
+        label="Tipo de identificación",choices=TIPOS_IDENTIFICACION,required=False,
+    )
+    BASIC_FIELDS=(
+        "codigo","tipo_persona","razon_social","nombre_comercial",
+        "tipo_identificacion","rnc_identificacion","correo","telefono",
+    )
+
     class Meta:
         model=Proveedor
         exclude=("empresa","estado","bloqueado","motivo_bloqueo","fecha_bloqueo","bloqueado_por",
                  "rnc_normalizado","documentacion_completa","fecha_ultima_revision_documental",
                  "proxima_revision_documental","creado_por","actualizado_por","fecha_creacion","fecha_actualizacion")
+
+    def __init__(self,*args,empresa=None,**kwargs):
+        super().__init__(*args,empresa=empresa,**kwargs)
+        if empresa is not None:self.instance.empresa=empresa
+        self.fields["codigo"].required=False
+        self.fields["codigo"].help_text="Opcional. SASTRE genera el código al guardar si se deja vacío."
+        if not self.is_bound and self.instance and self.instance.rnc_identificacion:
+            try:
+                normalizada=normalizar_identificacion(self.instance.rnc_identificacion)
+                self.initial["tipo_identificacion"]=inferir_tipo_identificacion(normalizada)
+            except ValidationError:
+                self.initial["tipo_identificacion"]="OTRO"
+
+    def clean(self):
+        cleaned=super().clean()
+        identificacion=cleaned.get("rnc_identificacion","")
+        tipo=cleaned.get("tipo_identificacion","")
+        if not identificacion:
+            if tipo:self.add_error("rnc_identificacion","Escriba la identificación seleccionada o deje ambos campos vacíos.")
+            return cleaned
+        try:normalizada=validar_identificacion(identificacion,tipo)
+        except ValidationError as exc:
+            self.add_error("rnc_identificacion",exc);return cleaned
+        cleaned["rnc_identificacion"]=normalizada
+        if self.empresa is not None:
+            duplicado=Proveedor.objects.filter(empresa=self.empresa,rnc_normalizado=normalizada).exclude(pk=self.instance.pk).exists()
+            if duplicado:self.add_error("rnc_identificacion","Ya existe un proveedor con esta identificación en la empresa activa.")
+        return cleaned
 
 
 def related_form(model,exclude=()):
