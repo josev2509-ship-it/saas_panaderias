@@ -6,7 +6,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from comercial.models import CuentaPorCobrar, MovimientoCxC
+from comercial.models import CesionFactoring, CuentaPorCobrar, MovimientoCxC
 from contabilidad.models import (AplicacionRetencionProveedor, CertificadoRetencionProveedor,
  AnticipoProveedor,CompensacionP2P, CuentaPorPagarEnterprise, HistorialCompensacionP2P,
  MovimientoCxP, NotaCreditoProveedor,RetencionProveedor)
@@ -17,6 +17,15 @@ from compras.domain.p2p_events import (CertificadoRetencionEmitido,CompensacionP
 
 def _emitir(context,cls,obj,accion):event_bus.publish(cls(empresa_id=context.empresa.pk,usuario_id=getattr(context.usuario,"pk",None),agregado_tipo=f"contabilidad.{obj._meta.model_name}",agregado_id=str(obj.pk),referencia=getattr(obj,"numero",str(obj.pk)),clave_idempotente=f"{accion}:{obj.pk}",payload={"schema_version":1,"empresa_id":context.empresa.pk,"monto":str(obj.monto),"estado":obj.estado}))
 def _numero(context,tipo,clave):return obtener_siguiente_numero(empresa=context.empresa,tipo_documento=tipo,usuario=context.usuario,context=replace(context,clave_idempotente=clave))
+
+
+def _validar_destino(cxc):
+    # La CxC ya se encuentra bloqueada. No hay una regla para compensar al tercero.
+    if CesionFactoring.objects.filter(cuenta=cxc).exclude(
+        estado__in=("CANCELADA", "RECHAZADA", "LIQUIDADA")
+    ).exists():
+        raise ValidationError("CxC cedida: no se admite compensación ni UMPI sin tratamiento del factor.")
+
 
 @transaction.atomic
 def proponer_compensacion(*,context,cuenta_pagar_id,monto,clave_idempotencia,cuenta_cobrar_id=None,anticipo_id=None,nota_credito_id=None,tasa_cambio=1):
@@ -30,6 +39,7 @@ def proponer_compensacion(*,context,cuenta_pagar_id,monto,clave_idempotencia,cue
     cxc=anticipo=nota=None
     if cuenta_cobrar_id:
         cxc=CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_cobrar_id,empresa=context.empresa)
+        _validar_destino(cxc)
         if amount>cxc.saldo:raise ValidationError("La compensacion excede la CxC.")
     elif anticipo_id:
         anticipo=AnticipoProveedor.objects.select_for_update().get(pk=anticipo_id,empresa=context.empresa,proveedor=cxp.proveedor,estado="DISPONIBLE")
@@ -58,6 +68,7 @@ def aplicar_compensacion_aprobada(*,context,compensacion_id):
     cxc=anticipo=nota=None
     if comp.cuenta_cobrar_id:
         cxc=CuentaPorCobrar.objects.select_for_update().get(pk=comp.cuenta_cobrar_id,empresa=context.empresa)
+        _validar_destino(cxc)
         if comp.monto>cxc.saldo:raise ValidationError("Saldo CxC insuficiente.")
     elif comp.anticipo_id:
         anticipo=AnticipoProveedor.objects.select_for_update().get(pk=comp.anticipo_id,empresa=context.empresa)

@@ -3,6 +3,7 @@ from uuid import uuid4
 
 from django import forms
 from django.contrib.auth.decorators import login_required,permission_required
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404,redirect,render
 from django.views.decorators.http import require_POST
@@ -43,6 +44,9 @@ class RetencionForm(TenantForm):
 def lista(request,recurso):
  empresa=_empresa(request);mapping={"compensaciones":CompensacionP2P.objects.filter(empresa=empresa),"anticipos":AnticipoProveedor.objects.filter(empresa=empresa),"retenciones":RetencionProveedor.objects.filter(empresa=empresa)}
  if recurso not in mapping:return HttpResponse(status=404)
+ modelo = mapping[recurso].model
+ if not empresa or not request.user.has_perm(f"{modelo._meta.app_label}.view_{modelo._meta.model_name}"):
+  raise PermissionDenied
  return render(request,"compras/p2p/settlements.html",{"recurso":recurso,"objetos":mapping[recurso].order_by("-pk")[:100]})
 
 @login_required
@@ -51,7 +55,13 @@ def lista(request,recurso):
 def crear_compensacion(request):
  form=CompensacionForm(request.POST,empresa=_empresa(request))
  if not form.is_valid():return render(request,"compras/p2p/settlement_form.html",{"form":form,"titulo":"Compensación"},status=400)
- d=form.cleaned_data;proponer_compensacion(context=_ctx(request),cuenta_pagar_id=d["cuenta_pagar"].pk,cuenta_cobrar_id=getattr(d.get("cuenta_cobrar"),"pk",None),anticipo_id=getattr(d.get("anticipo"),"pk",None),monto=d["monto"],tasa_cambio=d["tasa_cambio"],clave_idempotencia=request.headers.get("Idempotency-Key") or f"comp:{uuid4()}");return redirect("compras:p2p_settlements", "compensaciones")
+ d=form.cleaned_data
+ try:
+  proponer_compensacion(context=_ctx(request),cuenta_pagar_id=d["cuenta_pagar"].pk,cuenta_cobrar_id=getattr(d.get("cuenta_cobrar"),"pk",None),anticipo_id=getattr(d.get("anticipo"),"pk",None),monto=d["monto"],tasa_cambio=d["tasa_cambio"],clave_idempotencia=request.headers.get("Idempotency-Key") or f"comp:{uuid4()}")
+ except ValidationError as exc:
+  form.add_error(None,exc)
+  return render(request,"compras/p2p/settlement_form.html",{"form":form,"titulo":"Compensación"},status=400)
+ return redirect("compras:p2p_settlements", "compensaciones")
 
 @login_required
 @permission_required("contabilidad.aplicar_compensacion_p2p",raise_exception=True)
@@ -59,7 +69,11 @@ def crear_compensacion(request):
 def accion_compensacion(request,pk,accion):
  ctx=_ctx(request)
  if accion=="aprobar":aprobar_compensacion(context=ctx,compensacion_id=pk)
- elif accion=="aplicar":aplicar_compensacion_aprobada(context=ctx,compensacion_id=pk)
+ elif accion=="aplicar":
+  try:
+   aplicar_compensacion_aprobada(context=ctx,compensacion_id=pk)
+  except ValidationError as exc:
+   return HttpResponse("No se autorizó la compensación. Revise saldos y cesiones de factoring.", status=409)
  elif accion=="revertir":revertir_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
  elif accion=="anular":anular_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
  else:return HttpResponse(status=404)
