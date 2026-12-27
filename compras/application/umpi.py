@@ -51,9 +51,9 @@ def _decimal(value):
     try:
         amount = Decimal(str(value)).quantize(Decimal("0.01"))
     except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ValidationError("El importe UMPI no es válido.") from exc
+        raise ValidationError("El importe de la aplicación no es válido.") from exc
     if not amount.is_finite() or amount <= 0:
-        raise ValidationError("Los importes UMPI deben ser mayores que cero.")
+        raise ValidationError("Los importes de aplicación deben ser mayores que cero.")
     return amount
 
 
@@ -91,14 +91,14 @@ def _validar_cuenta_cobrar(cuenta, moneda_id):
             or cuenta.cliente_id and cuenta.cliente.empresa_id != cuenta.empresa_id):
         raise ValidationError("Origen de CxC incompatible con la empresa.")
     if cuenta.estado in CUENTAS_CERRADAS or cuenta.saldo <= 0:
-        raise ValidationError("La cuenta por cobrar no admite aplicaciones UMPI.")
+        raise ValidationError("La cuenta por cobrar no admite aplicaciones de proveedores.")
     if not cuenta.moneda_id or cuenta.moneda_id != int(moneda_id) or not cuenta.moneda.activa:
-        raise ValidationError("La moneda de la CxC no coincide con la aplicación UMPI.")
+        raise ValidationError("La moneda de la CxC no coincide con la aplicación de proveedores.")
 
 
 def _validar_cxp(cuenta, *, proveedor_id, moneda_id, monto):
     if cuenta.proveedor_id != int(proveedor_id):
-        raise ValidationError("Todas las facturas UMPI deben pertenecer al proveedor seleccionado.")
+        raise ValidationError("Todas las facturas de proveedores deben pertenecer al proveedor seleccionado.")
     if (cuenta.factura.empresa_id != cuenta.empresa_id
             or cuenta.proveedor.empresa_id != cuenta.empresa_id
             or cuenta.factura.proveedor_id != cuenta.proveedor_id
@@ -106,13 +106,13 @@ def _validar_cxp(cuenta, *, proveedor_id, moneda_id, monto):
             or cuenta.moneda.empresa_id != cuenta.empresa_id):
         raise ValidationError("Documento de proveedor incompatible con la CxP.")
     if cuenta.moneda_id != int(moneda_id):
-        raise ValidationError("Todas las facturas UMPI deben usar la misma moneda de la CxC.")
+        raise ValidationError("Todas las facturas de proveedores deben usar la misma moneda de la CxC.")
     if cuenta.bloqueada:
         raise ValidationError("La CxP se encuentra bloqueada.")
     if cuenta.estado in CXP_CERRADAS or cuenta.factura.estado in CXP_CERRADAS or cuenta.saldo <= 0:
-        raise ValidationError("Una factura UMPI pagada o anulada no puede aplicarse.")
+        raise ValidationError("Una factura de proveedor pagada o anulada no puede aplicarse.")
     if monto > cuenta.saldo:
-        raise ValidationError("El importe propuesto excede el saldo actual de una factura UMPI.")
+        raise ValidationError("El importe propuesto excede el saldo actual de una factura de proveedor.")
 
 
 def _auditar(context, objeto, descripcion, datos):
@@ -139,13 +139,13 @@ def proponer_aplicacion_umpi(
     if not clave_idempotencia or len(clave_idempotencia) > AplicacionUMPI._meta.get_field("clave_idempotencia").max_length:
         raise ValidationError("La clave de idempotencia es obligatoria.")
     if not (referencia or "").strip() or not lineas:
-        raise ValidationError("La referencia y al menos una factura UMPI son obligatorias.")
+        raise ValidationError("La referencia y al menos una factura de proveedor son obligatorias.")
     try:
         ids = [int(item["cuenta_pagar_id"]) for item in lineas]
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
-        raise ValidationError("Revise los identificadores de las facturas UMPI.") from exc
+        raise ValidationError("Revise los identificadores de las facturas de proveedores.") from exc
     if len(ids) != len(set(ids)):
-        raise ValidationError("Una factura UMPI no puede repetirse dentro de la propuesta.")
+        raise ValidationError("Una factura de proveedor no puede repetirse dentro de la propuesta.")
     contenido_hash = _payload_hash(
         proveedor_id=proveedor_id,
         cuenta_cobrar_id=cuenta_cobrar_id,
@@ -189,7 +189,7 @@ def proponer_aplicacion_umpi(
         ).select_related("factura", "moneda")
     }
     if set(cuentas) != set(ids):
-        raise ValidationError("Una o más facturas UMPI no pertenecen a la empresa activa.")
+        raise ValidationError("Una o más facturas de proveedores no pertenecen a la empresa activa.")
 
     montos = {}
     for item in lineas:
@@ -235,7 +235,7 @@ def proponer_aplicacion_umpi(
     _auditar(
         context,
         aplicacion,
-        "Propuesta UMPI registrada sin efectos financieros.",
+        "Propuesta de aplicación registrada sin efectos financieros.",
         {"estado": "PROPUESTA", "lineas": len(montos), "total": str(total)},
     )
     return aplicacion
@@ -250,7 +250,7 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
     if aplicacion.estado in {"APLICADA", "PARCIALMENTE_REVERSADA", "REVERSADA"}:
         return aplicacion
     if aplicacion.estado != "PROPUESTA":
-        raise ValidationError("Solo una propuesta UMPI vigente puede aplicarse.")
+        raise ValidationError("Solo una propuesta de aplicación vigente puede aplicarse.")
 
     # Orden de bloqueo obligatorio: primero CxC y luego las CxP por PK estable.
     cuenta = CuentaPorCobrar.objects.select_for_update().get(
@@ -261,7 +261,7 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
     if cesion and cesion.estado not in FACTORING_TERMINAL:
         raise ValidationError(
             "La CxC tiene factoring activo. El tratamiento de deducciones de terceros "
-            "debe resolverse antes de aplicar facturas UMPI."
+            "debe resolverse antes de aplicar facturas de proveedores."
         )
 
     lineas = list(
@@ -276,13 +276,13 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
     )
     por_id = {item.pk: item for item in cuentas}
     if not lineas or len(por_id) != len(lineas):
-        raise ValidationError("No fue posible resolver todas las CxP de la propuesta UMPI.")
+        raise ValidationError("No fue posible resolver todas las CxP de la propuesta de aplicación.")
     total = Decimal("0")
     for linea in lineas:
         cxp = por_id[linea.cuenta_pagar_id]
         if (linea.factura_proveedor_id != cxp.factura_id or linea.moneda_id != cxp.moneda_id
                 or linea.monto_propuesto <= 0 or linea.compensacion_id or linea.estado != "PROPUESTA"):
-            raise ValidationError("El documento de la línea UMPI cambió desde la propuesta.")
+            raise ValidationError("El documento de la línea de aplicación cambió desde la propuesta.")
         _validar_cxp(
             cxp,
             proveedor_id=aplicacion.proveedor_id,
@@ -293,7 +293,7 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
     if total != aplicacion.total_propuesto:
         raise ValidationError("El importe de las líneas no coincide con la propuesta.")
     if total > cuenta.saldo:
-        raise ValidationError("El saldo actual de la CxC no cubre la propuesta UMPI completa.")
+        raise ValidationError("El saldo actual de la CxC no cubre la propuesta de aplicación completa.")
 
     for linea in lineas:
         cxp = por_id[linea.cuenta_pagar_id]
@@ -310,7 +310,7 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
         )
         if (comp.estado != "PROPUESTA" or comp.cuenta_pagar_id != cxp.pk
                 or comp.cuenta_cobrar_id != cuenta.pk or comp.monto != linea.monto_propuesto):
-            raise ValidationError("La clave de línea UMPI pertenece a otra operación.")
+            raise ValidationError("La clave de línea de aplicación pertenece a otra operación.")
         comp = aprobar_compensacion(
             context=context, compensacion_id=comp.pk
         )
@@ -341,7 +341,7 @@ def aplicar_aplicacion_umpi(*, context, aplicacion_id):
     _auditar(
         context,
         aplicacion,
-        "Aplicación UMPI ejecutada de forma atómica.",
+        "Compensación a proveedores ejecutada de forma atómica.",
         {"estado": "APLICADA", "lineas": len(lineas), "total": str(total)},
     )
     return aplicacion
@@ -364,12 +364,12 @@ def revertir_linea_umpi(*, context, linea_id, motivo):
     if linea.estado == "REVERSADA":
         return linea
     if linea.estado != "APLICADA" or not linea.compensacion_id:
-        raise ValidationError("La línea UMPI no tiene una aplicación reversible.")
+        raise ValidationError("La línea de aplicación no tiene una aplicación reversible.")
     if (linea.compensacion.empresa_id != context.empresa.pk
             or linea.compensacion.cuenta_pagar_id != linea.cuenta_pagar_id
             or linea.compensacion.cuenta_cobrar_id != aplicacion.cuenta_cobrar_id
             or linea.compensacion.monto != linea.monto_propuesto):
-        raise ValidationError("El vínculo de la compensación UMPI no coincide con la obligación.")
+        raise ValidationError("El vínculo de la compensación a proveedores no coincide con la obligación.")
     # Mismo orden que al aplicar: CxC → CxP. La cesión puede haberse registrado después.
     destino = CuentaPorCobrar.objects.select_for_update().get(
         pk=aplicacion.cuenta_cobrar_id, empresa=context.empresa
@@ -401,7 +401,7 @@ def revertir_linea_umpi(*, context, linea_id, motivo):
     _auditar(
         context,
         aplicacion,
-        "Línea UMPI reversada mediante movimiento compensatorio.",
+        "Línea de aplicación reversada mediante movimiento compensatorio.",
         {"linea_id": linea.pk, "estado": aplicacion.estado, "motivo": motivo.strip()},
     )
     return linea
@@ -422,7 +422,7 @@ def anular_propuesta_umpi(*, context, aplicacion_id, motivo):
     _auditar(
         context,
         aplicacion,
-        "Propuesta UMPI anulada sin efectos financieros.",
+        "Propuesta de aplicación anulada sin efectos financieros.",
         {"estado": "ANULADA", "motivo": motivo.strip()},
     )
     return aplicacion

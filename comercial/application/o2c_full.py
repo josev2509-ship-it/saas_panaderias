@@ -157,12 +157,42 @@ def aplicar_cobro(*,context,recibo_id,cuenta_id,monto,monto_cuenta=None):
     _audit(context,r,"Cobro aplicado.");_emit(context,CobroAplicado,r,f"aplicado-{c.pk}",{"cuenta_id":c.pk,"monto_cuenta":str(aplicado),"monto_cobro":str(cobrado),"tasa_factura":str(tf),"tasa_cobro":str(tc),"diferencia_cambiaria":str(diferencia)});return c
 
 @transaction.atomic
-def solicitar_factoring(*,context,cuenta_id,factor,porcentaje=0,monto=None,modalidad_anticipo="PORCENTAJE",monto_anticipo=None,identificacion_factor="",contacto_factor="",referencia_contrato=""):
+def solicitar_factoring(*,context,cuenta_id,factor="",entidad_factor_id=None,porcentaje=0,monto=None,modalidad_anticipo="PORCENTAJE",monto_anticipo=None,identificacion_factor="",contacto_factor="",referencia_contrato=""):
     _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_for_update(of=("self",)).select_related("factura","factura_historica").get(pk=cuenta_id,empresa=context.empresa)
     if (c.documento.empresa_id != context.empresa.pk or c.cliente_id and c.cliente.empresa_id != context.empresa.pk
             or c.moneda_id and c.moneda.empresa_id != context.empresa.pk):
         raise ValidationError("La cuenta no corresponde a la empresa activa.")
     if CesionFactoring.objects.filter(cuenta=c).exists():raise ValidationError("La cuenta ya tiene una cesión de factoring.")
+    # El cliente, el proveedor de materiales y el cesionario no son intercambiables.
+    if entidad_factor_id is not None:
+        if not str(entidad_factor_id).isascii() or not str(entidad_factor_id).isdigit() or len(str(entidad_factor_id)) > 18:
+            raise ValidationError("Entidad de factoring inválida.")
+        try:
+            entidad = EntidadFactoring.objects.select_for_update().get(
+                pk=entidad_factor_id, empresa=context.empresa, activa=True,
+            )
+        except (ValueError, TypeError, OverflowError, EntidadFactoring.DoesNotExist):
+            raise ValidationError("Seleccione una entidad de factoring activa de su empresa.")
+        if entidad.proveedor_id:
+            entidad.validar_tenant("proveedor")
+        factor, identificacion_factor, contacto_factor = entidad.nombre, entidad.identificacion, entidad.contacto
+    else:
+        # Alta directa del contrato original. Nunca inferir el proveedor por RNC o nombre.
+        factor = (factor or "").strip()
+        if not factor or len(factor) > 180:
+            raise ValidationError("Indique la entidad de factoring.")
+        if EntidadFactoring.objects.filter(empresa=context.empresa, nombre__iexact=factor).exclude(nombre=factor).exists():
+            raise ValidationError("Seleccione la entidad ya registrada en el catálogo.")
+        entidad, creada = EntidadFactoring.objects.get_or_create(
+            empresa=context.empresa, nombre=factor,
+            defaults=dict(identificacion=identificacion_factor, contacto=contacto_factor, creado_por=context.usuario),
+        )
+        if not creada:
+            entidad = EntidadFactoring.objects.select_for_update().get(pk=entidad.pk, empresa=context.empresa)
+            if (not entidad.activa or entidad.identificacion != identificacion_factor
+                    or entidad.contacto != contacto_factor):
+                raise ValidationError("Entidad ya registrada: revise los datos y seleccione una entidad activa.")
+            entidad.validar_tenant("proveedor")
     cedido=Decimal(str(monto if monto is not None else c.saldo))
     if not c.cliente_id or not c.moneda_id:raise ValidationError("La CxC requiere cliente y moneda confirmados antes de cederse.")
     if cedido<=0 or cedido>c.saldo:raise ValidationError("Monto de factoring inválido.")
@@ -170,7 +200,7 @@ def solicitar_factoring(*,context,cuenta_id,factor,porcentaje=0,monto=None,modal
     if modalidad_anticipo not in {"PORCENTAJE","MONTO_FIJO"} or anticipo<0 or anticipo>cedido:raise ValidationError("Anticipo de factoring inválido.")
     porcentaje_equivalente=(anticipo/cedido*100).quantize(Decimal("0.01")) if cedido else Decimal("0")
     tasa=c.factura.tasa_cambio if c.factura_id else Decimal("1");dimensiones=c.factura.dimensiones if c.factura_id else {}
-    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=tasa,dimensiones=dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,entidad_factor=entidad,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=tasa,dimensiones=dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
 
 @transaction.atomic
 def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones="",medio="TRANSFERENCIA",monto_anticipo=None,monto_remanente=None,monto_reserva=None,monto_no_aplicado=None):

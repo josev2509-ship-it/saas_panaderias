@@ -4,6 +4,9 @@ from decimal import Decimal
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse
+from django import forms
+from django.views.decorators.http import require_http_methods
+from compras.models import Proveedor
 from django.shortcuts import get_object_or_404,redirect,render
 from django.urls import reverse
 from django.core.paginator import Paginator
@@ -14,6 +17,7 @@ from conduces.services import obtener_empresa_usuario
 from core.application.operation_context import OperationContext
 from comercial.models import *
 from comercial.application.o2c_full import *
+from comercial.application.o2c_full import _audit
 from comercial.application.invoice_finance import (
     historial_financiero_cuenta,
     historial_financiero_factura,
@@ -195,6 +199,64 @@ def _contexto_factura(request, factura, resumen, historial, cesion, *, factoring
         )
     )
     return contexto
+class EntidadFactorForm(forms.ModelForm):
+    class Meta:
+        model = EntidadFactoring
+        fields = ("nombre", "identificacion", "contacto", "proveedor", "activa")
+        labels = {"identificacion": "RNC / identificación", "proveedor": "También proveedor de compras"}
+
+    def __init__(self, *args, empresa, usuario, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.instance.empresa = empresa
+        if empresa.modulo_compras and usuario.has_perm("compras.view_proveedor"):
+            self.fields["proveedor"].queryset = Proveedor.objects.filter(empresa=empresa)
+        else:
+            del self.fields["proveedor"]
+
+    def clean(self):
+        data = super().clean()
+        if "proveedor" not in self.fields and self.data.get("proveedor"):
+            raise forms.ValidationError("No puede vincular proveedores.")
+        otras = EntidadFactoring.objects.filter(empresa=self.instance.empresa).exclude(pk=self.instance.pk)
+        if data.get("nombre") and otras.filter(nombre__iexact=data["nombre"]).exists():
+            self.add_error("nombre", "Esta entidad ya está registrada.")
+        if data.get("proveedor") and otras.filter(proveedor=data["proveedor"]).exists():
+            self.add_error("proveedor", "Ese proveedor ya tiene un rol de factoring.")
+        return data
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def entidades_factor(request, pk=None):
+    from django.db import IntegrityError, transaction
+
+    empresa = _e(request)
+    if not empresa.modulo_facturacion or not empresa.activa or not request.user.has_perm("comercial.gestionar_factoring_o2c"):
+        raise PermissionDenied
+    entidades = EntidadFactoring.objects.filter(empresa=empresa)
+    item = get_object_or_404(entidades, pk=pk) if pk else None
+    form = EntidadFactorForm(
+        request.POST if request.method == "POST" else None,
+        instance=item, empresa=empresa, usuario=request.user,
+    )
+    if request.method == "POST" and form.is_valid():
+        try:
+            with transaction.atomic():
+                entidad = form.save(commit=False)
+                if not item:
+                    entidad.creado_por = request.user
+                entidad.save()
+                _audit(_c(request), entidad, "Configuración de entidad de factoring.", a={"activa": entidad.activa})
+        except IntegrityError:
+            form.add_error(None, "Conflicto al guardar. Revise si ya existe la entidad o el vínculo.")
+        else:
+            return redirect("comercial:entidades_factor")
+    return render(request, "comercial/o2c_full/entidades.html", {
+        "empresa": empresa, "form": form, "entidades": entidades,
+        "sin_vinculo": CesionFactoring.objects.filter(empresa=empresa, entidad_factor=None),
+    }, status=400 if form.is_bound else 200)
+
+
 @login_required
 def dashboard(request):
     e=_e(request);modelos=[ReservaComercial,PreparacionPedido,TareaPicking,PackingPedido,DespachoComercial,ConduceComercial,EntregaComercial,FacturaVenta,CuentaPorCobrar,ReciboCobro,CesionFactoring];kpis={m.__name__:m.objects.filter(empresa=e).count() for m in modelos if hasattr(m,"empresa")};return render(request,"comercial/o2c_full/dashboard.html",{"empresa":e,"kpis":kpis,"facturas":FacturaVenta.objects.filter(empresa=e).select_related("cliente")[:8],"cxc":CuentaPorCobrar.objects.filter(empresa=e).select_related("cliente","factura")[:8]})

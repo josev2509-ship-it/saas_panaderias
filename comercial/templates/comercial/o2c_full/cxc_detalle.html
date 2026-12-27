@@ -19,7 +19,7 @@
 
   {% include "comercial/o2c_full/_financial_summary.html" %}
 
-  {% if puede_umpi and cuenta.saldo > 0 %}<section class="card"><a class="btn btn-light" href="{% url 'compras:umpi_crear' %}?cuenta_cobrar={{ cuenta.pk }}">Aplicar facturas UMPI</a></section>{% endif %}
+  {% if puede_umpi and cuenta.saldo > 0 %}<section class="card"><a class="btn btn-light" href="{% url 'compras:umpi_crear' %}?cuenta_cobrar={{ cuenta.pk }}">Proponer aplicación de facturas de proveedores</a></section>{% endif %}
   {% include "comercial/o2c_full/_umpi_section.html" %}
 
   {% if cuenta.requiere_revision %}<section class="card"><strong>Requiere revisión</strong><p>{{ cuenta.observacion_revision }}</p></section>{% endif %}

@@ -8,7 +8,7 @@
 {% if cesion %}
 <section class="card factoring-card" id="seguimiento-factoring">
   <h2>Factoring {{ cesion.numero }}</h2>
-  <p><strong>{{ cesion.factor }}</strong>{% if cesion.identificacion_factor %} · {{ cesion.identificacion_factor }}{% endif %} · {{ cesion.get_estado_display }}</p>
+  <p><strong>{{ cesion.factor }}</strong>{% if not cesion.entidad_factor_id %} · Histórico sin vínculo confirmado{% endif %}{% if cesion.identificacion_factor %} · {{ cesion.identificacion_factor }}{% endif %} · {{ cesion.get_estado_display }}</p>
   <dl class="factoring-grid">
     <div><dt>Contrato</dt><dd>{{ cesion.referencia_contrato|default:"—" }}</dd></div>
     <div><dt>Moneda</dt><dd>{% if cesion.moneda %}{{ cesion.moneda.moneda.codigo }}{% else %}No confirmada{% endif %}</dd></div>
@@ -107,6 +107,8 @@
 {% elif factoring_form %}
 <section class="card factoring-card" id="registrar-factoring">
   <h2>Registrar acuerdo de factoring</h2>
+  <a href="{% url 'comercial:entidades_factor' %}">Entidades de factoring</a>
+  <p>Al elegir una entidad se conserva su identidad en el acuerdo. Para dar de alta otra, deje el selector vacío.</p>
   <p class="ds-help">Cliente/deudor: {{ cuenta.cliente.nombre_comercial|default:cuenta.cliente_nombre }} · Moneda: {{ cuenta.moneda.moneda.codigo }}. La base porcentual admitida es el monto cedido.</p>
   <form method="post" action="{{ factoring_action }}" class="ds-form factoring-form" data-factoring-form>{% csrf_token %}
     {% if factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ factoring_form.non_field_errors }}</div>{% endif %}

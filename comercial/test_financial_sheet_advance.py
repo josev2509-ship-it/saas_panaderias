@@ -514,3 +514,73 @@ class FinancialSheetAdvanceTest(TestCase):
         detalle = self.client.get(reverse("comercial:cxc_detalle", args=[cuenta.pk]))
         self.assertContains(detalle, "Confirme de forma inequívoca")
         self.assertIsNone(detalle.context["factoring_form"])
+
+    def test_catalogo_factor_privado_y_contrato_inmutable(self):
+        from django.core.exceptions import ValidationError
+        from comercial.models import EntidadFactoring
+        from compras.models import Proveedor
+
+        url = reverse("comercial:entidades_factor")
+        self.empresa.modulo_compras = True
+        self.empresa.save(update_fields=["modulo_compras"])
+        material = Proveedor.objects.create(
+            empresa=self.empresa, codigo="MAT", tipo_persona="JURIDICA", razon_social="Materiales Norte",
+        )
+        for nombre, prov in (("Finanzas Norte", material.pk), ("Capital Sur", "")):
+            self.assertRedirects(self.client.post(url, {
+                "nombre": nombre, "activa": "on", "proveedor": prov,
+                "identificacion": "REP-" + nombre[-3:],
+            }), url)
+        norte, sur = EntidadFactoring.objects.order_by("pk")
+        self.assertEqual(norte.proveedor, material)
+        self.assertIsNone(sur.proveedor)
+        externa = EntidadFactoring.objects.create(empresa=self.other, nombre="Externa")
+        editar = reverse("comercial:editar_entidad_factor", args=[norte.pk])
+        _, cuenta = self.o2c()
+        _, siguiente = self.o2c("DOC-2")
+        ficha = reverse("comercial:cxc_detalle", args=[cuenta.pk])
+        for nombre in (norte.nombre, sur.nombre):
+            self.assertContains(self.client.get(ficha), nombre)
+        self.assertNotContains(self.client.get(ficha), externa.nombre)
+        with self.assertRaises(ValidationError):
+            solicitar_factoring(context=self.context, cuenta_id=cuenta.pk, entidad_factor_id=externa.pk)
+        self.assertEqual(self.client.post(
+            reverse("comercial:cxc_factoring", args=[cuenta.pk]),
+            {"entidad_factor": externa.pk, "monto_cedido": "100", "modalidad_anticipo":"PORCENTAJE"},
+        ).status_code, 400)
+        acuerdo = solicitar_factoring(
+            context=self.context, cuenta_id=cuenta.pk, entidad_factor_id=norte.pk, porcentaje=60,
+        )
+        antes = resumen_factoring(acuerdo)
+        self.assertRedirects(self.client.post(editar, {
+            "nombre":"Finanzas renovada", "identificacion":"Otro RNC", "proveedor":material.pk,
+        }), url)
+        acuerdo.refresh_from_db()
+        self.assertEqual((acuerdo.entidad_factor_id, acuerdo.factor, acuerdo.identificacion_factor),
+                         (norte.pk, norte.nombre, norte.identificacion))
+        self.assertEqual(acuerdo.monto_anticipo_acordado, Decimal("600.00"))
+        self.assertEqual(resumen_factoring(acuerdo).depositos_registrados, antes.depositos_registrados)
+        self.assertContains(self.client.get(ficha), norte.nombre)
+        self.assertNotContains(self.client.get(reverse("comercial:cxc_detalle", args=[siguiente.pk])), "Finanzas renovada")
+        with self.assertRaises(ValidationError):
+            solicitar_factoring(context=self.context, cuenta_id=siguiente.pk, entidad_factor_id=norte.pk)
+        segunda = solicitar_factoring(context=self.context, cuenta_id=siguiente.pk, entidad_factor_id=sur.pk)
+        self.assertEqual(segunda.factor, sur.nombre)
+        self.client.force_login(self.other_user)
+        self.assertEqual(self.client.get(editar).status_code, 404)
+        self.assertNotContains(self.client.get(url), sur.nombre)
+        self.assertEqual(self.client.post(url, {
+            "nombre":"Ataque", "proveedor":material.pk, "activa":"on",
+        }).status_code, 400)
+
+    def test_historico_sin_entidad_no_se_enlaza_por_nombre(self):
+        from comercial.models import EntidadFactoring
+        _, cuenta = self.o2c()
+        cesion = solicitar_factoring(context=self.context, cuenta_id=cuenta.pk, factor="Original")
+        CesionFactoring.objects.filter(pk=cesion.pk).update(entidad_factor=None)
+        self.assertTrue(EntidadFactoring.objects.filter(empresa=self.empresa, nombre="Original").exists())
+        vista = self.client.get(reverse("comercial:entidades_factor"))
+        self.assertContains(vista, "Históricos sin vínculo")
+        cesion.refresh_from_db()
+        self.assertIsNone(cesion.entidad_factor_id)
+        self.assertEqual(cesion.factor, "Original")

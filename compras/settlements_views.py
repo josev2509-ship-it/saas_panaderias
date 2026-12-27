@@ -78,7 +78,7 @@ def accion_compensacion(request,pk,accion):
   try:
    revertir_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
   except ValidationError:
-   return HttpResponse("No se autorizó el reverso. Para UMPI utilice el lote de origen.", status=409)
+   return HttpResponse("No se autorizó el reverso. Para aplicaciones de proveedores utilice el lote de origen.", status=409)
  elif accion=="anular":anular_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
  else:return HttpResponse(status=404)
  return redirect("compras:p2p_settlements","compensaciones")

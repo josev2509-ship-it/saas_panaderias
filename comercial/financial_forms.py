@@ -4,9 +4,15 @@ from uuid import uuid4
 from django import forms
 from django.utils import timezone
 
+from comercial.models import EntidadFactoring
+
 
 class FactoringAgreementForm(forms.Form):
-    factor = forms.CharField(label="Entidad / factor", max_length=180)
+    entidad_factor = forms.ModelChoiceField(
+        label="Entidad de factoring", queryset=EntidadFactoring.objects.none(),
+        required=False, empty_label="Seleccionar o registrar debajo",
+    )
+    factor = forms.CharField(label="Nueva entidad (solo para alta)", max_length=180, required=False)
     identificacion_factor = forms.CharField(
         label="RNC / identificación", max_length=30, required=False
     )
@@ -40,6 +46,9 @@ class FactoringAgreementForm(forms.Form):
     def __init__(self, *args, cuenta, **kwargs):
         super().__init__(*args, **kwargs)
         self.cuenta = cuenta
+        self.fields["entidad_factor"].queryset = EntidadFactoring.objects.filter(
+            empresa=cuenta.empresa, activa=True,
+        )
         self.fields["monto_cedido"].widget.attrs.update(
             {"max": str(cuenta.saldo), "step": "0.01"}
         )
@@ -48,6 +57,11 @@ class FactoringAgreementForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
+        if cleaned.get("entidad_factor"):
+            if any(cleaned.get(k) for k in ("factor", "identificacion_factor", "contacto_factor")):
+                self.add_error("factor", "Elija una entidad o registre una nueva, no ambas.")
+        elif not cleaned.get("factor"):
+            self.add_error("entidad_factor", "Seleccione una entidad o indique su nombre para el alta.")
         cedido = cleaned.get("monto_cedido")
         modalidad = cleaned.get("modalidad_anticipo")
         if cedido is not None and cedido > self.cuenta.saldo:
@@ -72,6 +86,7 @@ class FactoringAgreementForm(forms.Form):
         if not self.is_valid():
             raise ValueError("El formulario de factoring no es válido.")
         return {
+            "entidad_factor_id": getattr(self.cleaned_data["entidad_factor"], "pk", None),
             "factor": self.cleaned_data["factor"],
             "identificacion_factor": self.cleaned_data["identificacion_factor"],
             "contacto_factor": self.cleaned_data["contacto_factor"],

@@ -218,7 +218,40 @@ class AplicacionCobro(models.Model):
 class HistorialCobro(models.Model):
     recibo=models.ForeignKey(ReciboCobro,on_delete=models.CASCADE,related_name="historial");estado_anterior=models.CharField(max_length=25);estado_nuevo=models.CharField(max_length=25);usuario=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True);fecha=models.DateTimeField(auto_now_add=True)
 
+class EntidadFactoring(O2CBase):
+    """Rol financiero explícito. No crea obligaciones de proveedor."""
+    nombre = models.CharField(max_length=180)
+    identificacion = models.CharField(max_length=30, blank=True)
+    contacto = models.CharField(max_length=180, blank=True)
+    activa = models.BooleanField(default=True)
+    proveedor = models.ForeignKey(
+        "compras.Proveedor", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="roles_factoring",
+    )
+
+    class Meta:
+        ordering = ("nombre", "pk")
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(fields=("empresa", "nombre"), name="factor_nombre_empresa_uniq"),
+            models.UniqueConstraint(fields=("empresa", "proveedor"), name="factor_proveedor_empresa_uniq"),
+        ]
+
+    def clean(self):
+        self.validar_tenant("proveedor")
+
+    def __str__(self):
+        return self.nombre
+
+
 class CesionFactoring(O2CBase):
+    entidad_factor = models.ForeignKey(
+        EntidadFactoring, null=True, blank=True, on_delete=models.PROTECT, related_name="cesiones",
+    )
+
+    def clean(self):
+        self.validar_tenant("cuenta", "entidad_factor")
+
     ESTADOS=[(x,x.replace("_"," ").title()) for x in ("BORRADOR","SOLICITADA","APROBADA","CEDIDA","DESEMBOLSADA","PAGADA","PAGADA_ESTADO","LIQUIDADA","RECHAZADA","CANCELADA")]
     numero=models.CharField(max_length=30);cuenta=models.OneToOneField(CuentaPorCobrar,on_delete=models.PROTECT,related_name="cesion_factoring");factor=models.CharField(max_length=180);porcentaje_anticipo=models.DecimalField(max_digits=5,decimal_places=2);monto_cedido=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=15,choices=ESTADOS,default="BORRADOR")
     identificacion_factor=models.CharField(max_length=30,blank=True);contacto_factor=models.CharField(max_length=180,blank=True);referencia_contrato=models.CharField(max_length=100,blank=True)

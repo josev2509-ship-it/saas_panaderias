@@ -28,7 +28,7 @@ def _validar_destino(cxc):
     if CesionFactoring.objects.filter(cuenta=cxc).exclude(
         estado__in=("CANCELADA", "RECHAZADA", "LIQUIDADA")
     ).exists():
-        raise ValidationError("CxC cedida: no se admite compensación ni UMPI sin tratamiento del factor.")
+        raise ValidationError("CxC cedida: no se admite compensación ni aplicaciones de proveedores sin tratamiento del factor.")
 
 
 @transaction.atomic

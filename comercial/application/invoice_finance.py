@@ -155,7 +155,7 @@ def historial_financiero_cuenta(cuenta):
                 tipo = f"{tipo} · Revertido"
         compensacion = compensaciones.get(movimiento.referencia)
         if compensacion:
-            tipo = f"COMPENSACIÓN UMPI · {compensacion.get_estado_display()}"
+            tipo = f"COMPENSACIÓN A PROVEEDORES · {compensacion.get_estado_display()}"
         eventos.append(
             {
                 "fecha": movimiento.fecha,
@@ -169,7 +169,7 @@ def historial_financiero_cuenta(cuenta):
         eventos.append(
             {
                 "fecha": aplicacion_umpi.creado_en,
-                "tipo": f"UMPI · {aplicacion_umpi.get_estado_display()}",
+                "tipo": f"PROPUESTA DE PROVEEDORES · {aplicacion_umpi.get_estado_display()}",
                 "referencia": aplicacion_umpi.referencia,
                 "monto": aplicacion_umpi.total_propuesto,
             }

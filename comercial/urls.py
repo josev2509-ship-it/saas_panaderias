@@ -12,6 +12,8 @@ from . import note_views
 app_name = "comercial"
 
 urlpatterns = [
+    path("o2c/finanzas/entidades/", o2c_full_views.entidades_factor, name="entidades_factor"),
+    path("o2c/finanzas/entidades/<int:pk>/", o2c_full_views.entidades_factor, name="editar_entidad_factor"),
     path("o2c/finanzas/notas/<str:tipo>/", note_views.notas_lista, name="notas_lista"),
     path("o2c/finanzas/notas/<str:tipo>/<int:pk>/", note_views.nota_detalle, name="nota_detalle"),
     path("o2c/finanzas/notas/<str:tipo>/<int:pk>/pdf/", note_views.nota_pdf, name="nota_pdf"),

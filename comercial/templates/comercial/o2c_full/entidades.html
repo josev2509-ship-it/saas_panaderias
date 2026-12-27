@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Entidades de factoring{% endblock %}
+{% block content %}
+<header class="topbar"><div><h1>Entidades de factoring</h1>
+<p>Configuración de cesionarios · {{ empresa.nombre }}</p></div>
+<a class="ds-btn" href="{% url 'comercial:cxc_lista' %}">Cuentas por cobrar</a></header>
+<div class="ds-card">
+<h2>{% if form.instance.pk %}Editar entidad{% else %}Registrar entidad{% endif %}</h2>
+<p>El vínculo opcional con un proveedor identifica un segundo rol. No compensa saldos ni modifica acuerdos firmados.</p>
+<form class="ds-form" method="post">{% csrf_token %}
+{{ form.non_field_errors }}<div class="form-grid">
+{% for field in form %}<div>{{ field.label_tag }} {{ field }} {{ field.errors }}</div>{% endfor %}
+</div><button class="btn btn-primary">Guardar entidad</button>
+{% if form.instance.pk %}<a href="{% url 'comercial:entidades_factor' %}">Cancelar</a>{% endif %}
+</form></div>
+<section class="ds-card"><h2>Catálogo de la empresa</h2>
+<div class="el-table-shell"><table><thead><tr><th>Entidad</th><th>Identificación</th><th>Estado</th><th>Acción</th></tr></thead>
+<tbody>{% for e in entidades %}<tr><td>{{ e.nombre }}</td><td>{{ e.identificacion|default:"—" }}</td>
+<td>{{ e.activa|yesno:"Activa,Inactiva" }}</td><td><a href="{% url 'comercial:editar_entidad_factor' e.pk %}">Editar</a></td></tr>
+{% empty %}<tr><td colspan="4">No hay entidades registradas.</td></tr>{% endfor %}</tbody></table></div>
+</section>
+{% if sin_vinculo %}<section class="ds-card"><h2>Históricos sin vínculo confirmado</h2>
+<p>Verifique el contrato y la empresa antes de proponer una correspondencia. El texto original no asigna identidad.</p>
+<ul>{% for c in sin_vinculo %}<li>{% if perms.comercial.view_cuentaporcobrar %}<a href="{% url 'comercial:cxc_detalle' c.cuenta_id %}">{{ c.numero }}</a>{% else %}{{ c.numero }}{% endif %} · {{ c.factor }}</li>{% endfor %}</ul>
+</section>{% endif %}
+{% endblock %}
