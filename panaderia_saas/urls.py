@@ -61,7 +61,7 @@ urlpatterns = [
 if settings.DEBUG:
     # Ni siquiera el servidor de desarrollo debe servir comprobantes privados como estáticos.
     urlpatterns += [
-        re_path(r"^media/(?P<media_path>(?:documentos|nomina/recibos|nomina/pagos)/.+)$", protected_media),
+        re_path(r"^media/(?P<media_path>(?:documentos|nomina|rrhh/documentos|comercial/notas)/.+)$", protected_media),
     ]
     urlpatterns += static(
         settings.MEDIA_URL,

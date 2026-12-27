@@ -448,3 +448,24 @@ class SalesNotesTest(TestCase):
         antigua.refresh_from_db()
         self.assertFalse(antigua.pdf_original)
         self.assertFalse(antigua.pdf_hash)
+
+    def test_soportes_financieros_no_entran_por_el_servidor_estatico(self):
+        import runpy
+        from django.conf import settings
+        from django.urls.resolvers import URLResolver, RegexPattern
+        from panaderia_saas.media_views import protected_media
+
+        # Reconstruir la tabla bajo ambas configuraciones; cambiar DEBUG solo
+        # en el cliente no volvería a evaluar urlpatterns.
+        for debug in (True, False):
+            with self.subTest(debug=debug), override_settings(DEBUG=debug):
+                rutas = runpy.run_module(settings.ROOT_URLCONF)["urlpatterns"]
+                for recurso in (
+                    "comercial/notas/1/credito/NC-X.pdf",
+                    "comercial/notas/anulaciones/1/soporte.pdf",
+                    "nomina/pagos/soportes/pago.pdf", "nomina/recibos/volante.pdf",
+                    "nomina/regalia/acumulados/ajuste.pdf", "nomina/descuentos/autorizacion.pdf",
+                    "nomina/prestamos/acuerdo.pdf", "rrhh/documentos/respaldo.pdf",
+                ):
+                    coincidencia = URLResolver(RegexPattern(r"^/"), tuple(rutas)).resolve("/media/" + recurso)
+                    self.assertIs(coincidencia.func, protected_media, recurso)
