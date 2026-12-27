@@ -1,9 +1,16 @@
 from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
+
+
+def ruta_evidencia_fiscal_nota(instance, filename):
+    extension = Path(filename or "").suffix.lower()
+    return f"comercial/notas/anulaciones/{instance.empresa_id}/{uuid4().hex}{extension}"
 
 class O2CBase(models.Model):
     empresa=models.ForeignKey("conduces.Empresa",on_delete=models.CASCADE);creado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True,blank=True,related_name="+");creado_en=models.DateTimeField(auto_now_add=True);actualizado_en=models.DateTimeField(auto_now=True)
@@ -97,8 +104,20 @@ class VersionFacturaVenta(models.Model):
 
 class NotaVentaBase(O2CBase):
     MODALIDADES=[("COMERCIAL","Comercial"),("GUBERNAMENTAL","Gubernamental")]
-    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);fecha=models.DateField(default=timezone.localdate);modalidad=models.CharField(max_length=20,choices=MODALIDADES,default="COMERCIAL");motivo=models.TextField();comprobante=models.OneToOneField("conduces.ComprobanteFiscal",on_delete=models.PROTECT,null=True,blank=True,related_name="+");ncf=models.CharField(max_length=30,blank=True);ncf_modificado=models.CharField(max_length=30,blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);total=models.DecimalField(max_digits=18,decimal_places=2,default=0)
+    numero=models.CharField(max_length=30);factura=models.ForeignKey(FacturaVenta,on_delete=models.PROTECT);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);fecha=models.DateField(default=timezone.localdate);modalidad=models.CharField(max_length=20,choices=MODALIDADES,default="COMERCIAL");motivo=models.TextField();comprobante=models.OneToOneField("conduces.ComprobanteFiscal",on_delete=models.PROTECT,null=True,blank=True,related_name="+");ncf=models.CharField(max_length=30,blank=True);ncf_modificado=models.CharField(max_length=30,blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);estado=models.CharField(max_length=15,choices=[("BORRADOR","Borrador"),("APROBADA","Aprobada"),("EMITIDA","Emitida"),("ANULADA","Anulada")],default="BORRADOR");subtotal_exento=models.DecimalField(max_digits=18,decimal_places=2,default=0);subtotal_gravado=models.DecimalField(max_digits=18,decimal_places=2,default=0);impuesto=models.DecimalField(max_digits=18,decimal_places=2,default=0);total=models.DecimalField(max_digits=18,decimal_places=2,default=0);pdf_original=models.FileField(upload_to="comercial/notas/",blank=True);pdf_hash=models.CharField(max_length=64,blank=True);pdf_generado_en=models.DateTimeField(null=True,blank=True);pdf_plantilla_version=models.CharField(max_length=30,blank=True)
     class Meta:abstract=True
+    def save(self,*args,**kwargs):
+        if self.pk:
+            anterior=self.__class__.objects.filter(pk=self.pk).values("pdf_original","pdf_hash","pdf_generado_en","pdf_plantilla_version").first()
+            if anterior and anterior["pdf_original"]:
+                actual=(self.pdf_original.name,self.pdf_hash,self.pdf_generado_en,self.pdf_plantilla_version)
+                previo=(anterior["pdf_original"],anterior["pdf_hash"],anterior["pdf_generado_en"],anterior["pdf_plantilla_version"])
+                if actual!=previo:raise ValidationError("El PDF original emitido es inmutable.")
+        return super().save(*args,**kwargs)
+    def delete(self,*args,**kwargs):
+        if self.estado!="BORRADOR" or self.ncf:
+            raise ValidationError("Las notas emitidas no se eliminan físicamente.")
+        return super().delete(*args,**kwargs)
 class NotaCreditoVenta(NotaVentaBase):
     class Meta:constraints=[models.UniqueConstraint(fields=["empresa","numero"],name="o2c_nc_emp_num_uniq"),models.UniqueConstraint(fields=["empresa","ncf"],condition=~Q(ncf=""),name="o2c_nc_emp_ncf_uniq"),models.UniqueConstraint(fields=["empresa","clave_idempotencia"],condition=~Q(clave_idempotencia=""),name="o2c_nc_emp_idem_uniq")]
 class DetalleNotaCreditoVenta(models.Model):
@@ -118,6 +137,7 @@ class SolicitudAnulacionNotaVenta(O2CBase):
     estado=models.CharField(max_length=12,choices=ESTADOS,default="SOLICITADA")
     estado_fiscal=models.CharField(max_length=30,choices=ESTADOS_FISCALES,default="NO_APLICA")
     motivo=models.TextField()
+    motivo_rechazo=models.TextField(blank=True)
     clave_idempotencia=models.CharField(max_length=64)
     solicitado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="solicitudes_anulacion_notas")
     solicitado_en=models.DateTimeField(auto_now_add=True)
@@ -126,6 +146,9 @@ class SolicitudAnulacionNotaVenta(O2CBase):
     ejecutado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="ejecuciones_anulacion_notas")
     ejecutado_en=models.DateTimeField(null=True,blank=True)
     asiento_reversion_id=models.PositiveBigIntegerField(null=True,blank=True)
+    gestion_fiscal_confirmada_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="confirmaciones_fiscales_anulacion_notas")
+    gestion_fiscal_confirmada_en=models.DateTimeField(null=True,blank=True)
+    gestion_fiscal_confirmacion_origen=models.CharField(max_length=20,blank=True,choices=[("MANUAL","Confirmación manual"),("EXTERNA","Respuesta externa auténtica")])
     class Meta:
         constraints=[
             models.CheckConstraint(condition=(Q(tipo_nota="CREDITO",nota_credito__isnull=False,nota_debito__isnull=True)|Q(tipo_nota="DEBITO",nota_credito__isnull=True,nota_debito__isnull=False)),name="o2c_solanu_nota_tipo_ck"),
@@ -135,14 +158,47 @@ class SolicitudAnulacionNotaVenta(O2CBase):
             ("solicitar_anulacion_nota","Puede solicitar la anulación de notas de venta"),
             ("autorizar_anulacion_nota","Puede autorizar la anulación de notas de venta"),
             ("ejecutar_anulacion_nota","Puede ejecutar la anulación de notas de venta"),
+            ("documentar_gestion_fiscal_nota","Puede documentar la gestión fiscal de notas"),
+            ("confirmar_gestion_fiscal_nota","Puede confirmar la gestión fiscal de notas"),
+            ("ver_evidencia_fiscal_nota","Puede consultar evidencias fiscales de notas"),
         ]
     @property
     def nota(self):return self.nota_credito if self.tipo_nota=="CREDITO" else self.nota_debito
 
+
+class EvidenciaFiscalAnulacionNota(O2CBase):
+    solicitud=models.ForeignKey(SolicitudAnulacionNotaVenta,on_delete=models.PROTECT,related_name="evidencias_fiscales")
+    referencia=models.CharField(max_length=120)
+    resultado=models.TextField()
+    procedencia=models.CharField(max_length=120)
+    fecha_gestion=models.DateTimeField()
+    archivo=models.FileField(upload_to=ruta_evidencia_fiscal_nota,blank=True)
+    nombre_original=models.CharField(max_length=255,blank=True)
+    tipo_contenido=models.CharField(max_length=100,blank=True)
+    tamano=models.PositiveBigIntegerField(default=0)
+    hash_archivo=models.CharField(max_length=64,blank=True)
+    clave_idempotencia=models.CharField(max_length=64)
+    registrado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="evidencias_fiscales_anulacion_notas")
+    class Meta:
+        ordering=["-creado_en","-pk"]
+        constraints=[models.UniqueConstraint(fields=["empresa","clave_idempotencia"],name="o2c_evifiscal_emp_idem_uniq")]
+    def clean(self):self.validar_tenant("solicitud")
+    def delete(self,*args,**kwargs):raise ValidationError("La evidencia fiscal no se elimina físicamente.")
+
 class CuentaPorCobrar(O2CBase):
     ESTADOS=[(x,x.replace("_"," ").title()) for x in ("PENDIENTE","PARCIAL","COBRADA","VENCIDA","EN_MORA","CEDIDA_FACTORING","EN_DISPUTA","CANCELADA")]
-    factura=models.OneToOneField(FacturaVenta,on_delete=models.PROTECT,related_name="cuenta_cobrar");cliente=models.ForeignKey("comercial.Cliente",on_delete=models.PROTECT,related_name="cuentas_cobrar");moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT);fecha_emision=models.DateField();fecha_vencimiento=models.DateField();monto_original=models.DecimalField(max_digits=18,decimal_places=2);saldo=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=20,choices=ESTADOS,default="PENDIENTE");bucket_aging=models.CharField(max_length=12,default="CORRIENTE")
-    class Meta:permissions=[("gestionar_cxc","Puede gestionar cuentas por cobrar"),("exportar_cxc","Puede exportar CxC")]
+    factura=models.OneToOneField(FacturaVenta,on_delete=models.PROTECT,related_name="cuenta_cobrar",null=True,blank=True);factura_historica=models.OneToOneField("conduces.Factura",on_delete=models.PROTECT,related_name="cuenta_cobrar",null=True,blank=True);cliente=models.ForeignKey("comercial.Cliente",on_delete=models.PROTECT,related_name="cuentas_cobrar",null=True,blank=True);cliente_nombre=models.CharField(max_length=255,blank=True);cliente_rnc=models.CharField(max_length=30,blank=True);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);fecha_emision=models.DateField();fecha_vencimiento=models.DateField(null=True,blank=True);monto_original=models.DecimalField(max_digits=18,decimal_places=2);saldo=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=20,choices=ESTADOS,default="PENDIENTE");bucket_aging=models.CharField(max_length=12,default="CORRIENTE");requiere_revision=models.BooleanField(default=False);observacion_revision=models.TextField(blank=True)
+    class Meta:
+        permissions=[("gestionar_cxc","Puede gestionar cuentas por cobrar"),("exportar_cxc","Puede exportar CxC")]
+        constraints=[models.CheckConstraint(condition=(Q(factura__isnull=False,factura_historica__isnull=True)|Q(factura__isnull=True,factura_historica__isnull=False)),name="o2c_cxc_un_origen_ck")]
+    @property
+    def origen(self):return "O2C" if self.factura_id else "TRADICIONAL"
+    @property
+    def documento(self):return self.factura or self.factura_historica
+    @property
+    def numero_documento(self):return self.factura.numero if self.factura_id else (self.factura_historica.comprobante.ncf if self.factura_historica.comprobante_id else f"HIST-{self.factura_historica_id}")
+    @property
+    def ncf_documento(self):return self.factura.ncf if self.factura_id else (self.factura_historica.comprobante.ncf if self.factura_historica.comprobante_id else "")
 class MovimientoCxC(models.Model):
     cuenta=models.ForeignKey(CuentaPorCobrar,on_delete=models.CASCADE,related_name="movimientos");tipo=models.CharField(max_length=20,choices=[("CARGO","Cargo"),("COBRO","Cobro"),("NOTA_CREDITO","Nota crédito"),("NOTA_DEBITO","Nota débito"),("REVERSO","Reverso")]);monto=models.DecimalField(max_digits=18,decimal_places=2);saldo_anterior=models.DecimalField(max_digits=18,decimal_places=2);saldo_posterior=models.DecimalField(max_digits=18,decimal_places=2);referencia=models.CharField(max_length=80);fecha=models.DateTimeField(auto_now_add=True)
 class CuotaCxC(models.Model):
@@ -163,11 +219,52 @@ class HistorialCobro(models.Model):
     recibo=models.ForeignKey(ReciboCobro,on_delete=models.CASCADE,related_name="historial");estado_anterior=models.CharField(max_length=25);estado_nuevo=models.CharField(max_length=25);usuario=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True);fecha=models.DateTimeField(auto_now_add=True)
 
 class CesionFactoring(O2CBase):
-    ESTADOS=[(x,x.title()) for x in ("BORRADOR","SOLICITADA","APROBADA","CEDIDA","PAGADA","RECHAZADA","CANCELADA")]
-    numero=models.CharField(max_length=30);cuenta=models.OneToOneField(CuentaPorCobrar,on_delete=models.PROTECT,related_name="cesion_factoring");factor=models.CharField(max_length=180);porcentaje_anticipo=models.DecimalField(max_digits=5,decimal_places=2);monto_cedido=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=12,choices=ESTADOS,default="BORRADOR")
-    comision=models.DecimalField(max_digits=18,decimal_places=2,default=0);costo_financiero=models.DecimalField(max_digits=18,decimal_places=2,default=0);retencion=models.DecimalField(max_digits=18,decimal_places=2,default=0);neto_recibido=models.DecimalField(max_digits=18,decimal_places=2,default=0);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);vence_el=models.DateField(null=True,blank=True);desembolsado_en=models.DateTimeField(null=True,blank=True);referencia_desembolso=models.CharField(max_length=100,blank=True)
-    class Meta:permissions=[("gestionar_factoring_o2c","Puede gestionar factoring O2C")]
+    ESTADOS=[(x,x.replace("_"," ").title()) for x in ("BORRADOR","SOLICITADA","APROBADA","CEDIDA","DESEMBOLSADA","PAGADA","PAGADA_ESTADO","LIQUIDADA","RECHAZADA","CANCELADA")]
+    numero=models.CharField(max_length=30);cuenta=models.OneToOneField(CuentaPorCobrar,on_delete=models.PROTECT,related_name="cesion_factoring");factor=models.CharField(max_length=180);porcentaje_anticipo=models.DecimalField(max_digits=5,decimal_places=2);monto_cedido=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=15,choices=ESTADOS,default="BORRADOR")
+    identificacion_factor=models.CharField(max_length=30,blank=True);contacto_factor=models.CharField(max_length=180,blank=True);referencia_contrato=models.CharField(max_length=100,blank=True)
+    modalidad_anticipo=models.CharField(max_length=15,choices=[("PORCENTAJE","Porcentaje"),("MONTO_FIJO","Monto fijo")],default="PORCENTAJE");base_anticipo=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_anticipo_acordado=models.DecimalField(max_digits=18,decimal_places=2,default=0)
+    comision=models.DecimalField(max_digits=18,decimal_places=2,default=0);base_comision=models.DecimalField(max_digits=18,decimal_places=2,default=0);costo_financiero=models.DecimalField(max_digits=18,decimal_places=2,default=0);descuentos_adicionales=models.DecimalField(max_digits=18,decimal_places=2,default=0);retencion=models.DecimalField(max_digits=18,decimal_places=2,default=0);neto_recibido=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_pagado_estado=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_liberado=models.DecimalField(max_digits=18,decimal_places=2,default=0);saldo_pendiente=models.DecimalField(max_digits=18,decimal_places=2,default=0);moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);dimensiones=models.JSONField(default=dict,blank=True);vence_el=models.DateField(null=True,blank=True);desembolsado_en=models.DateTimeField(null=True,blank=True);liquidado_en=models.DateTimeField(null=True,blank=True);referencia_desembolso=models.CharField(max_length=100,blank=True);version_operativa=models.PositiveIntegerField(default=1)
+    class Meta:
+        permissions=[
+            ("gestionar_factoring_o2c","Puede gestionar factoring O2C"),
+            ("cerrar_factoring_o2c","Puede confirmar el cierre de factoring"),
+            ("reabrir_factoring_o2c","Puede reabrir un cierre de factoring"),
+            ("revertir_movimiento_factoring","Puede revertir movimientos de factoring"),
+        ]
 class MovimientoFactoring(models.Model):
-    cesion=models.ForeignKey(CesionFactoring,on_delete=models.CASCADE,related_name="movimientos");tipo=models.CharField(max_length=20);monto=models.DecimalField(max_digits=18,decimal_places=2);fecha=models.DateTimeField(auto_now_add=True)
+    cesion=models.ForeignKey(CesionFactoring,on_delete=models.CASCADE,related_name="movimientos");tipo=models.CharField(max_length=25);monto=models.DecimalField(max_digits=18,decimal_places=2);fecha_efectiva=models.DateField(default=timezone.localdate);referencia=models.CharField(max_length=100,blank=True);observaciones=models.TextField(blank=True);clave_idempotencia=models.CharField(max_length=64,blank=True);hash_solicitud=models.CharField(max_length=64,blank=True);creado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True);fecha=models.DateTimeField(auto_now_add=True)
+    moneda=models.ForeignKey("catalogos.MonedaEmpresa",on_delete=models.PROTECT,null=True,blank=True);medio=models.CharField(max_length=30,blank=True);monto_anticipo=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_remanente=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_reserva=models.DecimalField(max_digits=18,decimal_places=2,default=0);monto_no_aplicado=models.DecimalField(max_digits=18,decimal_places=2,default=0);aplicado_cxc=models.DecimalField(max_digits=18,decimal_places=2,default=0);recibo_cobro=models.OneToOneField(ReciboCobro,on_delete=models.PROTECT,null=True,blank=True,related_name="movimiento_factoring_estado");reverso_de=models.OneToOneField("self",on_delete=models.PROTECT,null=True,blank=True,related_name="reversion");motivo_reversion=models.TextField(blank=True)
+    class Meta:
+        constraints=[
+            models.UniqueConstraint(fields=["cesion","clave_idempotencia"],condition=~Q(clave_idempotencia=""),name="o2c_movfact_cesion_idem_uniq"),
+            models.CheckConstraint(condition=Q(monto__gt=0),name="o2c_movfact_monto_pos_ck"),
+            models.CheckConstraint(condition=Q(monto_anticipo__gte=0,monto_remanente__gte=0,monto_reserva__gte=0,monto_no_aplicado__gte=0,aplicado_cxc__gte=0),name="o2c_movfact_desglose_no_neg_ck"),
+            models.CheckConstraint(condition=Q(monto__gte=models.F("monto_anticipo")+models.F("monto_remanente")+models.F("monto_reserva")+models.F("monto_no_aplicado")),name="o2c_movfact_desglose_lte_ck"),
+        ]
+
+class ConfirmacionLiquidacionFactoring(models.Model):
+    MODALIDADES=[("MONTO_FIJO","Monto fijo"),("PORCENTAJE","Porcentaje")]
+    cesion=models.ForeignKey(CesionFactoring,on_delete=models.PROTECT,related_name="confirmaciones_liquidacion");version=models.PositiveIntegerField();vigente=models.BooleanField(default=True);modalidad_comision=models.CharField(max_length=15,choices=MODALIDADES);base_comision=models.DecimalField(max_digits=18,decimal_places=2);tasa_comision=models.DecimalField(max_digits=9,decimal_places=4,default=0);comision_final=models.DecimalField(max_digits=18,decimal_places=2);otras_deducciones_finales=models.DecimalField(max_digits=18,decimal_places=2,default=0);ajuste_comision_aplicada=models.DecimalField(max_digits=18,decimal_places=2,default=0);ajuste_otras_deducciones=models.DecimalField(max_digits=18,decimal_places=2,default=0);referencia=models.CharField(max_length=120);fecha_efectiva=models.DateField();clave_idempotencia=models.CharField(max_length=64);hash_solicitud=models.CharField(max_length=64);confirmado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,related_name="confirmaciones_liquidacion_factoring");confirmado_en=models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering=["-version"]
+        constraints=[
+            models.UniqueConstraint(fields=["cesion","version"],name="o2c_conffact_cesion_version_uniq"),
+            models.UniqueConstraint(fields=["cesion","clave_idempotencia"],name="o2c_conffact_cesion_idem_uniq"),
+            models.UniqueConstraint(fields=["cesion"],condition=Q(vigente=True),name="o2c_conffact_cesion_vigente_uniq"),
+            models.CheckConstraint(condition=Q(base_comision__gt=0,comision_final__gte=0,otras_deducciones_finales__gte=0),name="o2c_conffact_importes_ck"),
+        ]
+
+class CierreFactoring(models.Model):
+    ESTADOS=[("VIGENTE","Vigente"),("REABIERTO","Reabierto")]
+    cesion=models.ForeignKey(CesionFactoring,on_delete=models.PROTECT,related_name="cierres");ciclo=models.PositiveIntegerField();estado=models.CharField(max_length=12,choices=ESTADOS,default="VIGENTE");estado_anterior=models.CharField(max_length=15);version_operativa=models.PositiveIntegerField();confirmacion=models.ForeignKey(ConfirmacionLiquidacionFactoring,on_delete=models.PROTECT,null=True,blank=True,related_name="cierres");cierre_anterior=models.ForeignKey("self",on_delete=models.PROTECT,null=True,blank=True,related_name="cierres_posteriores");historico_sin_respaldo=models.BooleanField(default=False)
+    monto_cedido=models.DecimalField(max_digits=18,decimal_places=2);comision_final=models.DecimalField(max_digits=18,decimal_places=2);otras_deducciones=models.DecimalField(max_digits=18,decimal_places=2);neto_definitivo=models.DecimalField(max_digits=18,decimal_places=2);depositos_efectivos=models.DecimalField(max_digits=18,decimal_places=2);diferencia_firmada=models.DecimalField(max_digits=18,decimal_places=2);reserva_retenida=models.DecimalField(max_digits=18,decimal_places=2);reserva_liberada=models.DecimalField(max_digits=18,decimal_places=2);reserva_recibida=models.DecimalField(max_digits=18,decimal_places=2);pago_deudor_aplicado=models.DecimalField(max_digits=18,decimal_places=2);ultimo_deposito_en=models.DateField(null=True,blank=True)
+    clave_idempotencia=models.CharField(max_length=64);hash_solicitud=models.CharField(max_length=64);cerrado_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="cierres_factoring");cerrado_en=models.DateTimeField(null=True,blank=True);clave_reapertura=models.CharField(max_length=64,blank=True);hash_reapertura=models.CharField(max_length=64,blank=True);motivo_reapertura=models.TextField(blank=True);reabierto_por=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.PROTECT,null=True,blank=True,related_name="reaperturas_factoring");reabierto_en=models.DateTimeField(null=True,blank=True)
+    class Meta:
+        ordering=["-ciclo"]
+        constraints=[
+            models.UniqueConstraint(fields=["cesion","ciclo"],name="o2c_cierrefact_cesion_ciclo_uniq"),
+            models.UniqueConstraint(fields=["cesion","clave_idempotencia"],name="o2c_cierrefact_cesion_idem_uniq"),
+            models.UniqueConstraint(fields=["cesion"],condition=Q(estado="VIGENTE"),name="o2c_cierrefact_cesion_vigente_uniq"),
+        ]
 class HistorialFactoring(models.Model):
-    cesion=models.ForeignKey(CesionFactoring,on_delete=models.CASCADE,related_name="historial");estado_anterior=models.CharField(max_length=12);estado_nuevo=models.CharField(max_length=12);usuario=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True);fecha=models.DateTimeField(auto_now_add=True)
+    cesion=models.ForeignKey(CesionFactoring,on_delete=models.CASCADE,related_name="historial");estado_anterior=models.CharField(max_length=15);estado_nuevo=models.CharField(max_length=15);usuario=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True);fecha=models.DateTimeField(auto_now_add=True)
