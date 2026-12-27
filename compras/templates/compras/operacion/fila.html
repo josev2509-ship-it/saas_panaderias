@@ -1,0 +1,18 @@
+{% load humanize %}<tr>
+<td>{% if ver_factura and empresa.modulo_compras %}<a href="{% url 'compras:p2p_recurso_detalle' 'facturas' f.pk %}?{{ consulta_pagina }}">{{ f.numero }}</a>{% else %}{{ f.numero }}{% endif %}<small>{{ f.ncf|default:"Sin NCF" }}</small>
+{% if perms.compras.view_proveedor and empresa.modulo_compras %}<a href="{% url 'compras:detalle' f.proveedor_id %}">{{ f.proveedor.razon_social }}</a>{% else %}{{ f.proveedor.razon_social }}{% endif %}
+{% if ver_cxp and c %}<small class="p8-preview">Saldo {{ f.moneda.moneda.codigo }} {{ c.saldo|floatformat:2|intcomma }}</small>{% endif %}
+{% if not es_factura and x.resumen.alertas %}<small class="p8-warn">Revisar desglose</small>{% endif %}</td>
+<td>{{ f.fecha|date:"d/m/Y" }}</td>
+<td>{{ f.vence_el|date:"d/m/Y"|default:"Sin vencimiento registrado" }}
+{% if ver_cxp and c and c.saldo > 0 and c.vence_el and c.vence_el < hoy %}<small class="p8-warn">Vencida</small>{% endif %}</td>
+<td>{{ f.moneda.moneda.codigo }}</td><td>{{ f.total|floatformat:2|intcomma }}</td>
+{% if not es_factura %}<td>{{ x.resumen.ajustes|floatformat:2|intcomma }}</td><td>{{ x.resumen.pagos|floatformat:2|intcomma }}</td>
+<td>{{ x.resumen.compensaciones|floatformat:2|intcomma }}</td><td>{{ x.resumen.otros|floatformat:2|intcomma }}</td><td>{{ x.resumen.reversos|floatformat:2|intcomma }}</td>{% endif %}
+{% if ver_cxp %}<td class="p8-balance">{% if c %}{{ c.saldo|floatformat:2|intcomma }}{% else %}—{% endif %}</td>{% endif %}
+<td>{{ f.get_estado_display }}</td>{% if ver_cxp %}<td>{{ x.estado_saldo }}</td>{% endif %}
+<td><div class="p8-actions">
+{% if es_factura %}<a href="{% url 'compras:p2p_recurso_detalle' 'facturas' f.pk %}?{{ consulta_pagina }}">Detalle</a>{% endif %}
+{% if ver_cxp and c %}<a href="{% url 'core:enterprise_cxp_detail' c.pk %}{% if not es_factura %}?{{ consulta_pagina }}{% endif %}">{% if es_factura %}Ver CxP{% else %}Ver detalle{% endif %}</a>
+{% if not es_factura and x.resumen.puede_pagar and puede_pagar %}<a class="p8-primary" href="{% url 'core:enterprise_payment_create' c.pk %}?{{ consulta_pagina }}">Registrar pago</a>{% endif %}{% endif %}
+</div></td></tr>

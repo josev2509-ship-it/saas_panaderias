@@ -1,0 +1,3 @@
+<div class="p8-field">
+<label for="{{ campo.id_for_label }}">{{ campo.label }}{% if campo.field.required %} <span aria-hidden="true">*</span>{% endif %}</label>
+{{ campo }}{{ campo.errors }}{% if campo.help_text %}<small id="{{ campo.auto_id }}_helptext">{{ campo.help_text }}</small>{% endif %}</div>

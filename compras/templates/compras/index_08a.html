@@ -1,0 +1,21 @@
+{% extends "compras/operacion/base.html" %}{% block titulo %}Proveedores{% endblock %}
+{% block nombre %}Proveedores{% endblock %}
+{% block descripcion %}Directorio empresarial · {{ proveedores.paginator.count }} resultado{{ proveedores.paginator.count|pluralize:"s" }}{% endblock %}
+{% block acciones %}{% if perms.compras.add_proveedor %}<a class="p8-primary" href="{% url 'compras:crear' %}">Nuevo proveedor</a>{% endif %}
+{% if perms.compras.exportar_proveedores %}<a class="p8-outline" href="{% url 'compras:exportar' %}?{{ consulta }}">Exportar</a>{% endif %}{% endblock %}
+{% block cuerpo %}
+<form class="p8-filters" action="{% url 'compras:lista' %}">
+<label>Nombre, código o identificación<input type="search" name="q" value="{{ filtros.q }}" placeholder="Nombre o RNC"></label>
+<label>Estado<select name="estado"><option value="">Todos</option>{% for v,n in estados %}<option value="{{ v }}" {% if filtros.estado == v %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+<label>Riesgo<select name="nivel_riesgo"><option value="">Todos</option>{% for v,n in riesgos %}<option value="{{ v }}" {% if filtros.nivel_riesgo == v %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>
+<div class="p8-actions"><button>Buscar</button><a href="{% url 'compras:lista' %}">Limpiar</a></div>
+<details {% if filtros.categoria or filtros.condicion_pago or filtros.moneda_habitual or filtros.es_proveedor_critico or filtros.es_preferido or filtros.documentacion_completa %}open{% endif %}><summary>Más filtros</summary>
+{% for nombre, label, opciones, actual in opciones %}<label>{{ label }}<select name="{{ nombre }}"><option value="">Todos</option>{% for v,n in opciones %}<option value="{{ v }}" {% if actual == v|stringformat:"s" %}selected{% endif %}>{{ n }}</option>{% endfor %}</select></label>{% endfor %}</details></form>
+<section><h2>Directorio</h2>
+{% if proveedores %}<div class="p8-scroll" tabindex="0" role="region" aria-label="Directorio de proveedores"><table><thead><tr><th>Proveedor</th><th>Identificación</th><th>Contacto</th><th>Estado</th>{% if ver_cxp %}<th>Saldo actual por moneda</th>{% endif %}<th>Acciones</th></tr></thead><tbody>
+{% for p in proveedores %}<tr><td><a href="{% url 'compras:detalle' p.pk %}?{{ consulta_pagina }}">{{ p.razon_social }}</a><small>{{ p.codigo }} · {{ p.nombre_comercial }}</small></td><td>{{ p.rnc_identificacion|default:"Sin identificación" }}</td>
+<td>{{ p.telefono|default:"—" }}<small>{{ p.correo }}</small></td><td>{{ p.get_estado_display }}</td>
+{% if ver_cxp %}<td>{% for grupo in p.saldos %}{{ grupo.moneda__moneda__codigo }} {{ grupo.importe|floatformat:2 }}<br>{% empty %}Sin obligaciones{% endfor %}</td>{% endif %}
+<td><div class="p8-actions"><a href="{% url 'compras:detalle' p.pk %}?{{ consulta_pagina }}">Consultar</a>{% if perms.compras.change_proveedor %}<a href="{% url 'compras:editar' p.pk %}">Editar</a>{% endif %}</div></td></tr>
+{% endfor %}</tbody></table></div>{% include "compras/operacion/paginacion.html" with pagina=proveedores %}
+{% else %}<p>{% if hay_datos %}Sin coincidencias. Revise los filtros.{% else %}Todavía no hay proveedores para esta empresa.{% endif %}</p>{% endif %}</section>{% endblock %}

@@ -222,18 +222,29 @@ def registrar_pago_factoring(request, factoring_id):
 
 @login_required
 def cuentas_por_pagar(request):
-    cuentas = CuentaPorPagar.objects.all().order_by("fecha_vencimiento")
-    return render(request, "contabilidad/cuentas_por_pagar.html", {"cuentas": cuentas})
+    return _ruta_cxp_vigente(request)
+def _ruta_cxp_vigente(request, *, permiso="view_cuentaporpagarenterprise", bloquear=False):
+    from django.core.exceptions import PermissionDenied
+    from django.http import HttpResponse
+    from django.urls import reverse
+    from conduces.services import obtener_empresa_usuario
+    from compras.cartera import query
+    if not obtener_empresa_usuario(request) or not request.user.has_perm("contabilidad." + permiso):
+        raise PermissionDenied
+    if bloquear or request.method not in {"GET", "HEAD"}:
+        return HttpResponse("Registro histórico sin vínculo empresarial inequívoco. Operación bloqueada.", status=409)
+    params = query(request, ("estado", "proveedor", "page"))
+    return redirect(reverse("core:enterprise_cxp") + ("?" + params if params else ""))
 
 
 @login_required
 def crear_cuenta_por_pagar(request):
-    return HttpResponse("Crear cuenta por pagar pendiente")
+    return _ruta_cxp_vigente(request, permiso="add_cuentaporpagarenterprise", bloquear=True)
 
 
 @login_required
 def registrar_pago_cxp(request, cuenta_id):
-    return HttpResponse(f"Pago CXP {cuenta_id}")
+    return _ruta_cxp_vigente(request, permiso="change_cuentaporpagar", bloquear=True)
 
 
 @login_required
@@ -316,8 +327,7 @@ def reporte_cuentas_por_cobrar(request):
 
 @login_required
 def reporte_cuentas_por_pagar(request):
-    cuentas = CuentaPorPagar.objects.all().order_by("fecha_vencimiento")
-    return render(request, "contabilidad/reporte_cxp.html", {"cuentas": cuentas})
+    return _ruta_cxp_vigente(request)
 from django.shortcuts import render, redirect
 
 from .models import (

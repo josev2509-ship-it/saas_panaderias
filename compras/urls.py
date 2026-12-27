@@ -10,6 +10,7 @@ urlpatterns=[
     path("",views.dashboard,name="dashboard"),
     path("proveedores/",views.lista,name="lista"),
     path("proveedores/nuevo/",views.editar,name="crear"),
+    path("proveedores/consulta-identificacion/",views.consultar_identificacion,name="consultar_identificacion"),
     path("proveedores/exportar/",views.exportar,name="exportar"),
     path("proveedores/<int:pk>/",views.detalle,name="detalle"),
     path("proveedores/<int:pk>/editar/",views.editar,name="editar"),

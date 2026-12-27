@@ -1,0 +1,34 @@
+{% extends "compras/operacion/base.html" %}{% load humanize %}
+{% block titulo %}Compras{% endblock %}{% block nombre %}Compras{% endblock %}
+{% block descripcion %}Registre lo recibido, valide el documento y programe el pago por separado.{% endblock %}
+{% block acciones %}
+{% if perms.contabilidad.add_facturaproveedor and ver_factura %}<a class="p8-primary" href="{% url 'compras:p2p_wizard' 'factura' %}">Registrar compra</a>{% endif %}
+{% if perms.compras.add_proveedor %}<a class="p8-outline" href="{% url 'compras:crear' %}">Nuevo proveedor</a>{% endif %}
+{% endblock %}
+{% block cuerpo %}
+{% if ver_cxp %}{% include "compras/operacion/totales.html" with alcance="Pendiente en la empresa" %}{% endif %}
+<div class="p8-panes">
+{% if ver_factura %}<section><h2>Compras recientes</h2>{% for f in recientes %}
+<a class="p8-row" href="{% url 'compras:p2p_recurso_detalle' 'facturas' f.pk %}"><span>{{ f.numero }} · {{ f.proveedor.razon_social }}<small>{{ f.fecha|date:"d/m/Y" }} · {{ f.get_estado_display }}</small></span><strong>{{ f.moneda.moneda.codigo }} {{ f.total|floatformat:2|intcomma }}</strong></a>
+{% empty %}<p>Todavía no hay facturas de proveedor.</p>{% endfor %}
+<a href="{% url 'compras:p2p_recurso_lista' 'facturas' %}">Consultar facturas →</a></section>{% endif %}
+{% if ver_cxp %}<section><h2>Próximos pagos pendientes</h2>{% for c in pendientes %}
+<a class="p8-row" href="{% url 'core:enterprise_cxp_detail' c.pk %}"><span>{{ c.proveedor.razon_social }} · {{ c.factura.numero }}<small>{{ c.vence_el|date:"d/m/Y"|default:"Sin vencimiento registrado" }}</small></span><strong>{{ c.moneda.moneda.codigo }} {{ c.saldo|floatformat:2|intcomma }}</strong></a>
+{% empty %}<p>Sin saldos pendientes.</p>{% endfor %}<a href="{% url 'core:enterprise_cxp' %}?pago=pendiente">Ver pendientes →</a></section>{% endif %}
+</div>
+{% if not ver_factura and not ver_cxp %}<p>Su perfil no tiene acceso a facturación de compras ni a los saldos.</p>{% endif %}
+<section><h2>Proceso de compra</h2><div class="p8-links">
+{% if perms.compras.view_solicitudcompra %}<a href="{% url 'compras:solicitudes_lista' %}">Solicitudes</a>
+<a href="{% url 'compras:expedientes_lista' %}">Expedientes y RFQ</a><a href="{% url 'compras:rfq_lista' %}">Cotizaciones</a>{% endif %}
+{% if perms.compras.view_ordencompraenterprise %}<a href="{% url 'compras:p2p_recurso_lista' 'ordenes' %}">Órdenes de compra</a>{% endif %}
+{% if perms.compras.view_recepcioncompra %}<a href="{% url 'compras:p2p_recurso_lista' 'recepciones' %}">Recepciones</a>{% endif %}
+{% if perms.compras.view_devolucioncompra %}<a href="{% url 'compras:p2p_recurso_lista' 'devoluciones' %}">Devoluciones</a>{% endif %}
+{% if perms.contabilidad.view_compensacionp2p %}<a href="{% url 'compras:p2p_settlements' 'compensaciones' %}">Compensaciones</a>{% endif %}
+{% if perms.contabilidad.view_anticipoproveedor %}<a href="{% url 'compras:p2p_settlements' 'anticipos' %}">Anticipos</a>{% endif %}
+{% if perms.contabilidad.view_retencionproveedor %}<a href="{% url 'compras:p2p_settlements' 'retenciones' %}">Retenciones</a>{% endif %}
+</div></section>
+<details><summary>Más procesos de compras</summary><div class="p8-links">
+{% for recurso, titulo in menu %}<a href="{% url 'compras:p2p_recurso_lista' recurso %}">{{ titulo }}</a>{% endfor %}
+{% if perms.compras.operar_wizard_p2p %}<form method="post" action="{% url 'compras:p2p_wizard_enterprise_iniciar' 'compra' %}">{% csrf_token %}<button>Asistente por etapas</button></form>{% endif %}
+</div></details>
+{% endblock %}

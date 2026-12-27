@@ -1,0 +1,4 @@
+{% if perms.documentos.view_documento %}<section><h2>Soportes · {{ tipo }}</h2>{% for d in soportes %}
+<div class="p8-row">{{ d.titulo }} · {{ d.get_estado_display }}
+{% if perms.documentos.descargar_documento %}<a href="{% url 'documentos:descargar' d.pk %}">Descargar soporte</a>{% endif %}</div>
+{% empty %}<p>No hay soportes disponibles para esta consulta.</p>{% endfor %}</section>{% endif %}
