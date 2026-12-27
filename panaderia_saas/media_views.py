@@ -46,7 +46,10 @@ def _field_for_user(request, name):
     for model, field_name, tenant_filter, permission in lookups:
         if permission and not request.user.has_perm(permission):
             continue
-        obj = model.objects.filter(**tenant_filter, **{field_name: name}).only(field_name).first()
+        qs = model.objects
+        if model is Documento and not permission:
+            qs = Documento.sin_comprobantes_nomina()
+        obj = qs.filter(**tenant_filter, **{field_name: name}).only(field_name).first()
         if obj is not None:
             field = getattr(obj, field_name)
             if field and field.name == name:

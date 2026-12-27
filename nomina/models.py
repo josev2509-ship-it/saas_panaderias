@@ -506,6 +506,8 @@ class RegaliaPascual(Base):
 
     @property
     def pendiente_pago(self):
+        if hasattr(self, "obligacion_pago"):
+            return max(self.obligacion_pago.saldo_pendiente, 0)
         return max(self.total_reconocido - self.total_pagado, 0)
 
 
@@ -610,6 +612,16 @@ class ObligacionPagoNomina(Base):
     @property
     def saldo_pendiente(self):
         return self.importe_reconocido - self.importe_pagado
+
+    @property
+    def fecha_ultimo_pago(self):
+        return self.pagos.filter(estado="EFECTIVO").order_by("-fecha", "-pk").values_list("fecha", flat=True).first()
+
+    @property
+    def importe_reversado(self):
+        return self.pagos.filter(estado="REVERSADO").aggregate(
+            total=models.Sum("monto", default=0)
+        )["total"]
 
 
 class PagoNomina(Base):

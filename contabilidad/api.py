@@ -212,7 +212,11 @@ def contabilizar_consumo_produccion(*, context, consumo, simular=False): return 
 def contabilizar_entrada_producto_terminado(*, context, entrada, simular=False): return _regla(context, "ENTRADA_PRODUCTO_TERMINADO", entrada, _monto(entrada, "valor_total", "monto"), f"Entrada terminada {entrada.pk}", simular=simular)
 def contabilizar_cierre_orden_produccion(*, context, orden, simular=False): return _regla(context, "CIERRE_ORDEN_PRODUCCION", orden, _monto(orden, "costo_real", "costo_total"), f"Cierre producción {orden.pk}", simular=simular)
 def contabilizar_nomina(*, context, nomina, simular=False): return _regla(context, "NOMINA", nomina, nomina.total_neto, f"Nómina {nomina.numero}", simular=simular)
-def contabilizar_pago_nomina(*, context, pago, simular=False): return _regla(context, "PAGO_NOMINA", pago, _monto(pago, "monto", "total_neto"), f"Pago nómina {pago.pk}", simular=simular)
+def contabilizar_pago_nomina(*, context, pago, simular=False):
+    regalia = getattr(getattr(pago, "obligacion", None), "origen_tipo", None) == "REGALIA"
+    evento = "PAGO_REGALIA" if regalia else "PAGO_NOMINA"
+    concepto = "Pago regalía" if regalia else "Pago nómina"
+    return _regla(context, evento, pago, _monto(pago, "monto", "total_neto"), f"{concepto} {pago.pk}", simular=simular)
 def contabilizar_prestaciones(*, context, prestacion, simular=False): return _regla(context, "PRESTACIONES", prestacion, prestacion.monto, f"Prestación {prestacion.pk}", simular=simular)
 def contabilizar_liquidacion(*, context, liquidacion, simular=False): return _regla(context, "LIQUIDACION", liquidacion, liquidacion.total, f"Liquidación {liquidacion.pk}", simular=simular)
 def contabilizar_alta_activo(*, context, activo, simular=False): return _regla(context, "ALTA_ACTIVO", activo, activo.costo, f"Alta {activo.codigo}", simular=simular)

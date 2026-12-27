@@ -3,5 +3,24 @@
 <div class="ds-kpi-grid"><article class="ds-kpi"><span>Importe</span><strong>RD$ {{ pago.monto|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Fecha</span><strong>{{ pago.fecha }}</strong></article><article class="ds-kpi"><span>Método</span><strong>{{ pago.get_metodo_display }}</strong></article><article class="ds-kpi"><span>Movimiento</span><strong>#{{ pago.movimiento_tesoreria_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Asiento</span><strong>#{{ pago.asiento_pago_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Conciliado</span><strong>{% if pago.movimiento_tesoreria.conciliado %}Sí{% else %}No{% endif %}</strong></article></div>
 <article class="ds-card"><h2>Historial inmutable</h2><div class="ds-enterprise-table-wrap"><table class="ds-enterprise-table"><thead><tr><th>Fecha</th><th>Evento</th><th>Usuario</th><th>Motivo</th></tr></thead><tbody>{% for item in pago.historial.all %}<tr><td>{{ item.fecha }}</td><td>{{ item.evento }}</td><td>{{ item.usuario }}</td><td>{{ item.motivo|default:"—" }}</td></tr>{% empty %}<tr><td colspan="4">Sin eventos.</td></tr>{% endfor %}</tbody></table></div></article>
 {% if conciliacion_form %}<article class="ds-card"><h2>Conciliar con extracto</h2><form method="post" action="{% url 'nomina:pago_conciliar' pago.pk %}">{% csrf_token %}{{ conciliacion_form.as_p }}<button class="ds-btn">Conciliar</button></form></article>{% endif %}
-{% if pago.estado == 'EFECTIVO' %}<article class="ds-card"><h2>Reversión compensatoria</h2><p class="ds-help">El original se conserva. Un pago conciliado debe desconciliarse previamente.</p><form method="post" action="{% url 'nomina:pago_revertir' pago.pk %}">{% csrf_token %}{{ reversion_form.as_p }}<button class="ds-btn ds-btn--danger">Revertir pago</button></form></article>{% endif %}</section>
+<article class="ds-card"><h2>Control interno de la obligación</h2>
+<p>Reconocido: {{ control.importe_reconocido|floatformat:2|intcomma }} · Reversado: {{ pago.obligacion.importe_reversado|floatformat:2|intcomma }}.</p>
+<p>Pagos efectivos: {{ control.pagos_efectivos }} · Saldo: {{ control.saldo|floatformat:2|intcomma }}. No sustituye la conciliación bancaria.</p>
+{% if control.cuadra %}<p>Importes y vínculos verificados.</p>{% else %}
+<ul>{% for incidencia in control.incidencias %}<li>{{ incidencia }}</li>{% endfor %}</ul>{% endif %}</article>
+{% if linea_conciliada %}
+<article class="ds-card"><h2>Deshacer conciliación</h2>
+<p>Línea #{{ linea_conciliada.pk }} · {{ linea_conciliada.fecha }}. Esta acción no devuelve dinero ni anula el pago.</p>
+<form method="post" action="{% url 'nomina:pago_desconciliar' pago.pk %}">{% csrf_token %}
+<input type="hidden" name="linea_extracto" value="{{ linea_conciliada.pk }}">
+<label for="motivo-desconciliar">Motivo</label>
+<textarea required minlength="5" name="motivo" id="motivo-desconciliar" class="form-control" rows="2"></textarea>
+<button class="ds-btn ds-btn--secondary">Deshacer conciliación</button></form></article>
+{% endif %}
+{% if pago.estado == 'EFECTIVO' and perms.nomina.revertir_pago_nomina %}
+<article class="ds-card"><h2>Reversión compensatoria</h2>
+{% if pago.movimiento_tesoreria.conciliado %}<p class="ds-help">Deshaga primero la conciliación bancaria.</p>
+{% else %}<p class="ds-help">El original se conserva. La reversión interna no confirma un reintegro bancario.</p>
+<form method="post" action="{% url 'nomina:pago_revertir' pago.pk %}">{% csrf_token %}{{ reversion_form.as_p }}<button class="ds-btn ds-btn--danger">Revertir pago</button></form>{% endif %}</article>
+{% endif %}</section>
 {% endblock %}

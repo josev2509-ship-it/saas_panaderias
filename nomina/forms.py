@@ -230,9 +230,17 @@ class AcumuladoInicialRegaliaForm(TenantForm):
         }
 
 
+class AjusteRegaliaForm(forms.Form):
+    importe_anterior = forms.DecimalField(max_digits=18, decimal_places=2, widget=forms.HiddenInput)
+    importe = forms.DecimalField(label="Nuevo importe reconocido", max_digits=18, decimal_places=2, min_value=0)
+    fecha = forms.DateField(widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    referencia = forms.CharField(max_length=40, label="Referencia de autorización")
+    motivo = forms.CharField(min_length=5, max_length=100)
+
+
 class PagoNominaForm(forms.Form):
     monto = forms.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
-    fecha = forms.DateField(widget=forms.DateInput(attrs={"type": "date"}))
+    fecha = forms.DateField(widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
     metodo = forms.ChoiceField(choices=PagoNomina.METODOS)
     cuenta = forms.ModelChoiceField(queryset=CuentaBancariaEmpresa.objects.none(), required=False)
     caja = forms.ModelChoiceField(queryset=Caja.objects.none(), required=False)
@@ -241,7 +249,7 @@ class PagoNominaForm(forms.Form):
         help_text="Use esta opción solo cuando el egreso ya fue registrado en Tesorería.",
     )
     referencia = forms.CharField(max_length=100, required=False)
-    clave_idempotencia = forms.CharField(max_length=180)
+    clave_idempotencia = forms.CharField(max_length=180, widget=forms.HiddenInput)
     soporte = forms.FileField(required=False)
 
     def __init__(self, *args, empresa=None, obligacion=None, **kwargs):
@@ -252,6 +260,11 @@ class PagoNominaForm(forms.Form):
         self.fields["cuenta"].queryset = CuentaBancariaEmpresa.objects.filter(
             empresa=empresa, activa=True, moneda=obligacion.moneda
         )
+        self.fields["cuenta"].label_from_instance = lambda item: f"{item.banco} · {item.numero_enmascarado}"
+        self.fields["caja"].label_from_instance = lambda item: f"{item.codigo} · {item.nombre}"
+        self.fields["movimiento_existente"].label_from_instance = (
+            lambda item: f"#{item.pk} · {item.fecha:%d/%m/%Y} · {item.monto:,.2f} · {item.referencia}"
+        )
         self.fields["caja"].queryset = Caja.objects.filter(
             empresa=empresa, moneda=obligacion.moneda
         )
@@ -260,6 +273,9 @@ class PagoNominaForm(forms.Form):
         ) | MovimientoTesoreria.objects.filter(
             empresa=empresa, tipo="EGRESO", caja__moneda=obligacion.moneda
         )
+        self.fields["movimiento_existente"].queryset = self.fields["movimiento_existente"].queryset.exclude(
+            referencia__startswith="PAGO_NOMINA:"
+        ).exclude(aplicaciones_pago_nomina__origen="GENERADO")
         for field in self.fields.values():
             field.widget.attrs.setdefault("class", "form-control")
 
@@ -275,8 +291,7 @@ class PagoNominaForm(forms.Form):
             data["metodo"] = "MOVIMIENTO_EXISTENTE"
         elif data.get("metodo") == "MOVIMIENTO_EXISTENTE":
             self.add_error("movimiento_existente", "Seleccione el movimiento existente.")
-        if data.get("monto") and data["monto"] > self.obligacion.saldo_pendiente:
-            self.add_error("monto", "El pago excede el saldo pendiente.")
+        # El servicio bloquea el saldo y distingue un reintento de un sobrepago.
         return data
 
 
@@ -294,12 +309,20 @@ class ConciliacionPagoNominaForm(forms.Form):
         super().__init__(*args, **kwargs)
         movimiento = pago.movimiento_tesoreria
         cuenta_id = getattr(movimiento, "cuenta_id", None)
+        self.fields["conciliacion"].label_from_instance = (
+            lambda item: f"#{item.pk} · {item.desde:%d/%m/%Y} – {item.hasta:%d/%m/%Y}"
+        )
+        self.fields["linea_extracto"].label_from_instance = (
+            lambda item: f"#{item.pk} · {item.fecha:%d/%m/%Y} · {item.monto:,.2f} · {item.referencia}"
+        )
         self.fields["conciliacion"].queryset = ConciliacionBancaria.objects.filter(
             empresa=empresa, cuenta_id=cuenta_id, estado="BORRADOR"
         )
         self.fields["linea_extracto"].queryset = LineaExtractoBancario.objects.filter(
             importacion__empresa=empresa,
             importacion__cuenta_id=cuenta_id,
+            importacion__estado="CONFIRMADA",
+            monto=-movimiento.monto,
             estado="PENDIENTE",
         )
         for field in self.fields.values():

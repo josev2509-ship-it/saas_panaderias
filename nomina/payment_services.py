@@ -17,7 +17,7 @@ from contabilidad.services import revertir_asiento
 from documentos.models import Documento, TipoDocumento
 from documentos.services import crear_documento_asociado
 from tesoreria.api import registrar_egreso, revertir_egreso
-from tesoreria.models import MovimientoTesoreria
+from tesoreria.models import ConciliacionBancaria, LineaConciliacion, LineaExtractoBancario, MovimientoTesoreria
 from tesoreria.services import conciliar_linea, desconciliar_linea
 
 from .documents import payment_receipt_pdf, payslip_pdf
@@ -79,7 +79,7 @@ def _sync_obligation_state(obligation):
 @transaction.atomic
 def ensure_payroll_obligation(*, context, detail):
     _require(context, "nomina.view_obligacionpagonomina")
-    detail = DetalleNominaEmpleado.objects.select_for_update().select_related(
+    detail = DetalleNominaEmpleado.objects.select_for_update(of=("self",)).select_related(
         "nomina__periodo", "empleado"
     ).get(pk=detail.pk, nomina__empresa=context.empresa)
     if detail.nomina.estado not in {"APROBADA", "CERRADA", "PAGADA"}:
@@ -124,7 +124,7 @@ def ensure_payroll_obligation(*, context, detail):
         obligation.save(update_fields=("importe_pagado", "estado", "incidencia"))
     elif not created and obligation.empresa_id != context.empresa.pk:
         raise ValidationError("La obligación pertenece a otra empresa.")
-    elif detail.nomina.estado != "PAGADA":
+    elif detail.nomina.estado != "PAGADA" and obligation.estado != "BLOQUEADA":
         _sync_obligation_state(obligation)
         obligation.save(update_fields=("estado", "incidencia"))
     return obligation
@@ -158,14 +158,19 @@ def ensure_regalia_obligation(*, context, regalia):
         },
     }
     obligation, created = ObligacionPagoNomina.objects.get_or_create(regalia=regalia, defaults=defaults)
-    if created and regalia.estado == "PAGADA" and not regalia.total_pagado:
-        obligation.importe_pagado = obligation.importe_reconocido
+    if not created and obligation.empresa_id != context.empresa.pk:
+        raise ValidationError("La obligación pertenece a otra empresa.")
+    if created and (regalia.estado == "PAGADA" or regalia.total_pagado):
+        # No inventar aplicaciones para históricos pagados, ni liberar el faltante
+        # hasta que se haya documentado su correspondencia.
+        if not regalia.total_pagado:
+            obligation.importe_pagado = obligation.importe_reconocido
         obligation.estado = "BLOQUEADA"
         obligation.incidencia = (
             "Histórico marcado pagado sin aplicaciones detalladas; requiere conciliación documental antes de nuevos pagos."
         )
         obligation.save(update_fields=("importe_pagado", "estado", "incidencia"))
-    else:
+    elif obligation.estado != "BLOQUEADA":
         _sync_obligation_state(obligation)
         obligation.save(update_fields=("estado", "incidencia"))
     return obligation
@@ -206,11 +211,17 @@ def recognize_obligation(*, context, obligation):
         pk=obligation.pk,
         empresa=context.empresa,
     )
-    if obligation.asiento_reconocimiento_id:
+    if obligation.estado in {"BLOQUEADA", "EXCESO"}:
+        raise ValidationError(obligation.incidencia or "La obligación está bloqueada.")
+    if obligation.reconocida_en or obligation.asiento_reconocimiento_id:
         return obligation
     try:
         if obligation.origen_tipo == "NOMINA":
             detail = obligation.detalle_nomina
+            if (detail.nomina.empresa_id != context.empresa.pk or detail.empleado_id != obligation.empleado_id
+                    or detail.empleado.empresa_id != context.empresa.pk or detail.nomina.requiere_revision
+                    or detail.nomina.estado not in {"APROBADA", "CERRADA"}):
+                raise ValidationError("El detalle ya no corresponde a la nómina aprobada de esta empresa.")
             accounts = _rule_accounts(
                 context,
                 "NOMINA_RECONOCIMIENTO",
@@ -218,12 +229,13 @@ def recognize_obligation(*, context, obligation):
             )
             gross, deductions = money(detail.ingresos), money(detail.deducciones)
             net, contributions = money(detail.neto), money(detail.aportes)
-            if gross - deductions != net:
+            if gross - deductions != net or net != obligation.importe_reconocido:
                 raise ValidationError("El bruto, las deducciones y el neto aprobado no concilian.")
             lines = [
                 {"cuenta": accounts["gasto_salarios"], "debito": gross},
-                {"cuenta": accounts["pasivo_neto"], "credito": net},
             ]
+            if net:
+                lines.append({"cuenta": accounts["pasivo_neto"], "credito": net})
             if deductions:
                 config = _active_rule(context, "NOMINA_RECONOCIMIENTO").configuracion
                 concept_map = config.get("pasivos_conceptos") or {}
@@ -273,6 +285,11 @@ def recognize_obligation(*, context, obligation):
             obligation.diferencia_reconocida = money(gross + contributions)
         else:
             regalia = obligation.regalia
+            if (regalia.empresa_id != context.empresa.pk or regalia.empleado_id != obligation.empleado_id
+                    or regalia.empleado.empresa_id != context.empresa.pk or regalia.requiere_revision
+                    or regalia.estado not in {"APROBADA", "PENDIENTE_PAGO"}
+                    or money(regalia.total_reconocido) != obligation.importe_reconocido):
+                raise ValidationError("La regalía aprobada no corresponde a esta obligación.")
             accounts = _rule_accounts(
                 context, "REGALIA_RECONOCIMIENTO", ("gasto_regalia", "pasivo_regalia")
             )
@@ -320,7 +337,7 @@ def recognize_obligation(*, context, obligation):
                 origen_id=obligation.pk,
                 concepto=f"Reconocimiento regalía {regalia.anio} · {regalia.empleado.codigo}",
                 lineas=lines,
-                fecha=regalia.aprobado_en.date() if regalia.aprobado_en else timezone.localdate(),
+                fecha=timezone.localdate(regalia.aprobado_en) if regalia.aprobado_en else timezone.localdate(),
                 moneda=obligation.moneda,
             )
     except (ConfiguracionContableError, ValidationError) as error:
@@ -350,6 +367,65 @@ def _movement_currency(movement):
 
 
 @transaction.atomic
+def adjust_annual_entitlement(*, context, obligation, amount, date, reason, reference, expected):
+    """Rectificar el pasivo sin editar el cálculo original ni simular un desembolso."""
+    _require(context, "nomina.change_regaliapascual")
+    _require(context, "nomina.reconocer_obligacion_pago")
+    _require(context, "contabilidad.contabilizar_asiento")
+    obligation = ObligacionPagoNomina.objects.select_for_update().get(
+        pk=obligation.pk, empresa=context.empresa, origen_tipo="REGALIA",
+    )
+    annual = RegaliaPascual.objects.select_for_update().get(
+        pk=obligation.regalia_id, empresa=context.empresa, empleado=obligation.empleado,
+    )
+    amount, expected = money(amount), money(expected)
+    reason, reference = reason.strip(), reference.strip()
+    if amount < ZERO or not reference or len(reference) > 40 or not 5 <= len(reason) <= 100:
+        raise ValidationError("Indique el nuevo derecho, una referencia y un motivo documentado.")
+    paid = money(obligation.pagos.filter(estado="EFECTIVO").aggregate(total=Sum("monto"))["total"])
+    if (not obligation.reconocida_en or obligation.estado == "BLOQUEADA"
+            or annual.estado not in {"PAGADA", "PENDIENTE_PAGO"} or annual.requiere_revision
+            or annual.total_pagado != obligation.importe_pagado
+            or "total_reconocido" not in obligation.snapshot
+            or annual.total_reconocido != money(obligation.snapshot["total_reconocido"])
+            or paid != obligation.importe_pagado):
+        raise ValidationError("Revise el derecho aprobado y sus aplicaciones antes de ajustarlo.")
+    origin = _payload_hash([context.empresa.pk, obligation.pk, reference])[:48]
+    concept = f"Ajuste regalía {annual.anio} #{annual.pk} ({reference}): {expected} → {amount}. {reason}"
+    previous = AsientoContable.objects.filter(
+        empresa=context.empresa, origen_tipo="AJUSTE_REGALIA", origen_id=origin,
+    ).first()
+    if previous:
+        if previous.estado != "CONTABILIZADO" or previous.concepto != concept or previous.fecha != date:
+            raise ValidationError("La referencia ya fue utilizada para otro ajuste.")
+        return obligation
+    if obligation.importe_reconocido != expected or expected == amount:
+        raise ValidationError("El importe debe cambiar y partir del saldo reconocido vigente. Actualice la página.")
+    accounts = _rule_accounts(context, "REGALIA_RECONOCIMIENTO", ("gasto_regalia", "pasivo_regalia"))
+    debit, credit = accounts["gasto_regalia"], accounts["pasivo_regalia"]
+    if amount < expected:
+        debit, credit = credit, debit
+    delta = abs(amount - expected)
+    entry = contabilizar(
+        context=context, origen_tipo="AJUSTE_REGALIA", origen_id=origin, concepto=concept,
+        lineas=[{"cuenta": debit, "debito": delta}, {"cuenta": credit, "credito": delta}],
+        fecha=date, moneda=obligation.moneda,
+    )
+    obligation.importe_reconocido = amount
+    _sync_obligation_state(obligation)
+    obligation.save(update_fields=("importe_reconocido", "estado", "incidencia"))
+    annual.estado = "PAGADA" if obligation.saldo_pendiente <= ZERO else "PENDIENTE_PAGO"
+    annual.save(update_fields=("estado",))
+    registrar_evento(
+        empresa=context.empresa, usuario=context.usuario, request=context.request, objeto=obligation,
+        modulo="nomina", accion=EventoAuditoria.Accion.EDITAR, descripcion=concept,
+        datos_anteriores={"importe": str(expected)},
+        datos_nuevos={"importe": str(amount), "asiento": entry.pk, "referencia": reference, "fecha": str(date)},
+    )
+    return obligation
+
+
+@transaction.atomic
 def register_payment(
     *, context, obligation, amount, date, method, idempotency_key, reference="",
     account=None, cash=None, existing_movement=None, support=None,
@@ -361,6 +437,12 @@ def register_payment(
         raise ValidationError("El importe del pago debe ser positivo.")
     if not idempotency_key:
         raise ValidationError("La clave de operación es obligatoria.")
+    if existing_movement:
+        if account or cash:
+            raise ValidationError("No mezcle un egreso existente con una nueva salida.")
+        method = "MOVIMIENTO_EXISTENTE"
+    elif method not in {"TRANSFERENCIA", "CHEQUE", "EFECTIVO"} or (method == "EFECTIVO") != bool(cash):
+        raise ValidationError("El método debe corresponder a la caja o cuenta utilizada.")
     obligation = ObligacionPagoNomina.objects.select_related(
         "moneda", "regalia", "detalle_nomina__nomina"
     ).select_for_update(of=("self",)).get(
@@ -388,6 +470,28 @@ def register_payment(
         return previous
     if obligation.estado == "BLOQUEADA":
         raise ValidationError(obligation.incidencia or "La obligación está bloqueada.")
+    if obligation.estado == "EXCESO":
+        raise ValidationError(obligation.incidencia or "Se requiere un ajuste documentado.")
+    if obligation.detalle_nomina_id:
+        detail = DetalleNominaEmpleado.objects.select_for_update().select_related("nomina").get(
+            pk=obligation.detalle_nomina_id, nomina__empresa=context.empresa,
+            empleado=obligation.empleado, empleado__empresa=context.empresa,
+        )
+        payroll = detail.nomina
+        if payroll.estado not in {"APROBADA", "CERRADA"} or payroll.requiere_revision:
+            raise ValidationError("La nómina ya no está aprobada o requiere revisión.")
+        for field, key in (("neto", "neto"), ("ingresos", "bruto"), ("deducciones", "deducciones"),
+                           ("aportes", "aportes_patronales")):
+            if money(getattr(detail, field)) != money(obligation.snapshot.get(key)):
+                raise ValidationError("El neto aprobado o sus componentes cambiaron. Se requiere un ajuste documentado.")
+    elif obligation.regalia_id:
+        regalia = RegaliaPascual.objects.select_for_update().get(
+            pk=obligation.regalia_id, empresa=context.empresa, empleado=obligation.empleado
+        )
+        if (regalia.estado != "PENDIENTE_PAGO" or regalia.requiere_revision
+                or money(regalia.total_reconocido) != money(obligation.snapshot.get("total_reconocido", obligation.importe_reconocido))
+                or money(regalia.total_pagado) != obligation.importe_pagado):
+            raise ValidationError("La regalía cambió o no está pendiente de pago; revise el derecho aprobado.")
     if not obligation.reconocida_en:
         raise ValidationError(
             obligation.incidencia
@@ -405,6 +509,18 @@ def register_payment(
         existing_movement = MovimientoTesoreria.objects.select_for_update(of=("self",)).select_related(
             "cuenta__moneda", "caja__moneda"
         ).get(pk=existing_movement.pk, empresa=context.empresa, tipo="EGRESO")
+        if (existing_movement.referencia.startswith("PAGO_NOMINA:")
+                or existing_movement.aplicaciones_pago_nomina.filter(origen="GENERADO").exists()
+                or MovimientoTesoreria.objects.filter(
+                    empresa=context.empresa, referencia=f"REVERSO_EGRESO:{existing_movement.referencia}"
+                ).exists()):
+            raise ValidationError("No se puede reaplicar un egreso de nómina generado o revertido.")
+        if existing_movement.fecha != date:
+            raise ValidationError("La fecha efectiva debe coincidir con la del egreso existente.")
+        source = existing_movement.cuenta or existing_movement.caja
+        if (not source or source.empresa_id != context.empresa.pk
+                or bool(existing_movement.cuenta_id) == bool(existing_movement.caja_id)):
+            raise ValidationError("El origen del egreso no pertenece inequívocamente a la empresa.")
         if _movement_currency(existing_movement) != obligation.moneda:
             raise ValidationError("El movimiento de tesorería usa otra moneda.")
         applied = money(
@@ -452,8 +568,15 @@ def register_payment(
         estado="CONTABILIZADO",
     ).first()
     if prior_entry:
+        if (prior_entry.moneda_id != obligation.moneda_id or prior_entry.total_debito != movement.monto
+                or prior_entry.total_credito != movement.monto):
+            raise ValidationError("El asiento previo no concilia con el egreso.")
+        if prior_entry.fecha != movement.fecha:
+            raise ValidationError("La fecha del asiento no concilia con el egreso.")
         payment.asiento_pago_id = prior_entry.pk
     else:
+        if existing_movement:
+            raise ValidationError("Falta el asiento previo del egreso. Revise Tesorería antes de asociarlo.")
         accounting = contabilizar_pago_nomina(context=context, pago=payment)
         payment.asiento_pago_id = accounting.asiento_id
     payment.save(update_fields=("asiento_pago_id",))
@@ -488,20 +611,30 @@ def reverse_payment(*, context, payment, reason):
     ).get(pk=payment.pk, empresa=context.empresa)
     if payment.estado == "REVERSADO":
         return payment
-    if payment.movimiento_tesoreria and payment.movimiento_tesoreria.conciliado:
+    obligation = ObligacionPagoNomina.objects.select_for_update().get(
+        pk=payment.obligacion_id, empresa=context.empresa
+    )
+    movement = MovimientoTesoreria.objects.select_for_update().get(
+        pk=payment.movimiento_tesoreria_id, empresa=context.empresa
+    )
+    if movement.conciliado:
         raise ValidationError("Debe deshacer la conciliación antes de revertir el pago.")
-    obligation = ObligacionPagoNomina.objects.select_for_update().get(pk=payment.obligacion_id)
     application = payment.aplicacion_movimiento
     if application.origen == "GENERADO":
+        # Leer el saldo después de tomar el bloqueo, no antes de esperar a otro egreso.
+        source = movement.cuenta or movement.caja
+        type(source).objects.select_for_update().get(pk=source.pk, empresa=context.empresa)
         dto = revertir_egreso(
             context=context, origen_tipo="PAGO_NOMINA", origen_id=payment.pk, motivo=reason
         )
         payment.movimiento_reverso = MovimientoTesoreria.objects.get(pk=dto.id)
     if payment.asiento_pago_id:
-        entry = AsientoContable.objects.select_related("periodo").get(
+        entry = AsientoContable.objects.select_for_update().select_related("periodo").get(
             pk=payment.asiento_pago_id, empresa=context.empresa
         )
-        if entry.origen_tipo == "PAGO_NOMINA" and entry.origen_id == str(payment.pk):
+        if entry.periodo.estado != "ABIERTO" or entry.estado != "CONTABILIZADO":
+            raise ValidationError("Solo se desvinculan pagos con asiento vigente en período abierto.")
+        if entry.origen_tipo in {"PAGO_NOMINA", "PAGO_REGALIA"} and entry.origen_id == str(payment.pk):
             reversed_entry = revertir_asiento(context=context, asiento=entry, motivo=reason)
             payment.asiento_reverso_id = reversed_entry.pk
     obligation.importe_pagado = money(obligation.importe_pagado - payment.monto)
@@ -518,7 +651,7 @@ def reverse_payment(*, context, payment, reason):
     if obligation.regalia_id:
         regalia = RegaliaPascual.objects.select_for_update().get(pk=obligation.regalia_id)
         regalia.total_pagado = obligation.importe_pagado
-        regalia.estado = "PENDIENTE_PAGO"
+        regalia.estado = "PAGADA" if obligation.saldo_pendiente <= ZERO else "PENDIENTE_PAGO"
         regalia.save(update_fields=("total_pagado", "estado"))
     HistorialPagoNomina.objects.create(
         pago=payment, evento="REVERSADO", usuario=context.usuario, motivo=reason,
@@ -542,8 +675,25 @@ def reconcile_payment(*, context, payment, reconciliation, statement_line_id):
     )
     if not payment.movimiento_tesoreria_id:
         raise ValidationError("El pago no tiene movimiento de tesorería.")
-    if payment.movimiento_tesoreria.conciliado:
-        return payment
+    movement = MovimientoTesoreria.objects.select_for_update().get(
+        pk=payment.movimiento_tesoreria_id, empresa=context.empresa
+    )
+    if movement.conciliado:
+        if movement.lineas_extracto.filter(pk=statement_line_id, estado="CONCILIADA").exists() and (
+            reconciliation.empresa_id == context.empresa.pk
+            and reconciliation.lineas.filter(movimiento=movement).exists()
+        ):
+            return payment
+        raise ValidationError("El egreso ya está conciliado con otra evidencia.")
+    bank = ConciliacionBancaria.objects.select_for_update().filter(
+        pk=reconciliation.pk, empresa=context.empresa, cuenta_id=movement.cuenta_id, estado="BORRADOR"
+    ).first()
+    if not bank or not movement.cuenta_id or not LineaExtractoBancario.objects.select_for_update(of=("self",)).filter(
+        pk=statement_line_id, importacion__empresa=context.empresa,
+        importacion__cuenta_id=bank.cuenta_id, importacion__estado="CONFIRMADA",
+        estado="PENDIENTE", monto=-movement.monto, fecha__range=(bank.desde, bank.hasta)
+    ).exists():
+        raise ValidationError("Seleccione un egreso confirmado de la cuenta, importe y período correspondientes.")
     conciliar_linea(
         context=context, conciliacion=reconciliation, linea_id=statement_line_id,
         movimiento_id=payment.movimiento_tesoreria_id, tipo="MANUAL",
@@ -559,6 +709,23 @@ def reconcile_payment(*, context, payment, reconciliation, statement_line_id):
 def unreconcile_payment(*, context, payment, statement_line_id, reason):
     _require(context, "nomina.conciliar_pago_nomina")
     payment = PagoNomina.objects.select_for_update().get(pk=payment.pk, empresa=context.empresa)
+    if not reason.strip() or payment.estado != "EFECTIVO" or not payment.movimiento_tesoreria_id:
+        raise ValidationError("Se requiere un pago efectivo y el motivo de desconciliación.")
+    movement = MovimientoTesoreria.objects.select_for_update().get(
+        pk=payment.movimiento_tesoreria_id, empresa=context.empresa
+    )
+    if not movement.conciliado or not movement.lineas_extracto.filter(
+        pk=statement_line_id, estado="CONCILIADA", importacion__empresa=context.empresa,
+        importacion__cuenta_id=movement.cuenta_id,
+    ).exists():
+        raise ValidationError("La línea no corresponde a la conciliación de este pago.")
+    matches = list(LineaConciliacion.objects.filter(
+        movimiento=movement, conciliacion__empresa=context.empresa
+    ).values_list("conciliacion_id", flat=True))
+    if len(matches) != 1 or not ConciliacionBancaria.objects.select_for_update().filter(
+        pk=matches[0], empresa=context.empresa, cuenta_id=movement.cuenta_id, estado="BORRADOR"
+    ).exists():
+        raise ValidationError("La conciliación no es única o ya está cerrada.")
     desconciliar_linea(context=context, linea_id=statement_line_id, motivo=reason)
     HistorialPagoNomina.objects.create(
         pago=payment, evento="DESCONCILIADO", usuario=context.usuario, motivo=reason,
@@ -575,6 +742,8 @@ def generate_payment_document(*, context, payment):
     ).get(pk=payment.pk, empresa=context.empresa)
     if payment.documento_id:
         return Documento.objects.get(pk=payment.documento_id, empresa=context.empresa)
+    if payment.estado != "EFECTIVO":
+        raise ValidationError("No se puede emitir un comprobante original después de la reversión.")
     content = payment_receipt_pdf(payment)
     digest = hashlib.sha256(content).hexdigest()
     kind, _ = TipoDocumento.objects.get_or_create(
@@ -610,6 +779,8 @@ def archive_approved_payslip(*, context, detail):
     existing = ReciboNomina.objects.filter(detalle=detail).first()
     if existing and existing.archivo:
         return existing
+    if not all((detail.snapshot or {}).get(key) for key in ("employee", "period")):
+        raise ValidationError("No hay evidencia histórica suficiente para archivar el volante.")
     content = payslip_pdf(detail)
     digest = hashlib.sha256(content).hexdigest()
     receipt = existing or ReciboNomina(detalle=detail, numero=f"VOL-{detail.nomina.numero}-{detail.empleado.codigo}")
@@ -622,18 +793,63 @@ def archive_approved_payslip(*, context, detail):
 
 
 def check_internal_consistency(obligation):
-    effective = money(
-        obligation.pagos.filter(estado="EFECTIVO").aggregate(total=Sum("monto"))["total"]
-    )
+    """Control interno de vínculos y montos, independiente del extracto bancario."""
+    issues = []
+    effective = ZERO
+    payments = list(obligation.pagos.filter(estado="EFECTIVO").select_related(
+        "aplicacion_movimiento", "movimiento_tesoreria",
+    ))
+    entries = AsientoContable.objects.filter(
+        empresa=obligation.empresa, estado="CONTABILIZADO", moneda=obligation.moneda,
+        pk__in=[obligation.asiento_reconocimiento_id, *(p.asiento_pago_id for p in payments)],
+    ).in_bulk()
+    for payment in payments:
+        effective += payment.monto
+        movement = payment.movimiento_tesoreria
+        link = getattr(payment, "aplicacion_movimiento", None)
+        if (not movement or not link or link.movimiento_id != movement.pk or link.monto != payment.monto
+                or payment.empresa_id != obligation.empresa_id or movement.empresa_id != obligation.empresa_id
+                or movement.tipo != "EGRESO" or payment.moneda_id != obligation.moneda_id
+                or movement.fecha != payment.fecha):
+            issues.append("Aplicación de Tesorería inconsistente.")
+            continue
+        entry = entries.get(payment.asiento_pago_id)
+        linked = link.origen == "EXISTENTE"
+        expected = movement.monto if linked else payment.monto
+        source = "MOVIMIENTO_TESORERIA" if linked else ("PAGO_REGALIA" if obligation.regalia_id else "PAGO_NOMINA")
+        if (not entry or entry.origen_tipo != source or entry.origen_id != str(movement.pk if linked else payment.pk)
+                or entry.total_debito != expected or entry.total_credito != expected
+                or expected < payment.monto or (not linked and movement.monto != expected)):
+            issues.append("Asiento de pago ausente o inconsistente.")
+    if effective != obligation.importe_pagado or obligation.estado == "BLOQUEADA":
+        issues.append("Pagos efectivos y saldo registrado requieren revisión.")
+    if obligation.detalle_nomina_id:
+        detail = obligation.detalle_nomina
+        if (detail.neto != obligation.importe_reconocido or detail.neto != money(obligation.snapshot.get("neto"))
+                or detail.ingresos - detail.deducciones != detail.neto or detail.nomina.empresa_id != obligation.empresa_id
+                or detail.empleado_id != obligation.empleado_id):
+            issues.append("El resultado de nómina no concilia con la obligación.")
+        if detail.aplicaciones_obligaciones.exclude(estado="APLICADA").exists():
+            issues.append("Hay descuentos no definitivos en la nómina.")
+    elif (obligation.regalia.total_pagado != effective or obligation.regalia.empresa_id != obligation.empresa_id
+          or obligation.regalia.empleado_id != obligation.empleado_id):
+        issues.append("La regalía y sus aplicaciones no coinciden.")
+    entry = entries.get(obligation.asiento_reconocimiento_id)
+    covered = bool(obligation.regalia_id and obligation.reconocida_en and not obligation.asiento_reconocimiento_id
+                   and obligation.provision_reconocida == money(obligation.snapshot.get("total_reconocido")))
+    if not covered and (not entry or entry.origen_id != str(obligation.pk)
+                        or entry.origen_tipo != f"{obligation.origen_tipo}_RECONOCIMIENTO"
+                        or entry.total_debito != abs(obligation.diferencia_reconocida)
+                        or entry.total_credito != entry.total_debito):
+        issues.append("Reconocimiento contable pendiente o inconsistente.")
     return {
         "importe_reconocido": money(obligation.importe_reconocido),
         "importe_pagado_guardado": money(obligation.importe_pagado),
         "importe_pagado_aplicaciones": effective,
         "saldo": money(obligation.importe_reconocido - effective),
-        "pagos_con_movimiento": obligation.pagos.filter(
-            estado="EFECTIVO", movimiento_tesoreria__isnull=False
-        ).count(),
-        "pagos_efectivos": obligation.pagos.filter(estado="EFECTIVO").count(),
-        "cuadra": effective == money(obligation.importe_pagado),
-        "reconocimiento_contable": bool(obligation.asiento_reconocimiento_id),
+        "pagos_con_movimiento": sum(bool(p.movimiento_tesoreria_id) for p in payments),
+        "pagos_efectivos": len(payments),
+        "incidencias": list(dict.fromkeys(issues)),
+        "cuadra": not issues,
+        "reconocimiento_contable": bool(entry or covered),
     }

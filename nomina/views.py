@@ -1,10 +1,12 @@
 import csv
+from uuid import uuid4
 from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse, HttpResponse
 from django.core.files.base import ContentFile
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,6 +27,7 @@ from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, p
 from .deduction_services import finalize_payroll_obligations
 from .forms import (
     AcumuladoInicialRegaliaForm,
+    AjusteRegaliaForm,
     AsignacionConceptoForm,
     ConceptoForm,
     LiquidacionForm,
@@ -60,7 +63,9 @@ from .models import (
     ReciboNomina,
 )
 from .payment_services import (
+    adjust_annual_entitlement,
     archive_approved_payslip,
+    check_internal_consistency,
     ensure_payroll_obligation,
     ensure_regalia_obligation,
     generate_payment_document,
@@ -68,6 +73,7 @@ from .payment_services import (
     reconcile_payment,
     register_payment,
     reverse_payment,
+    unreconcile_payment,
 )
 from documentos.models import Documento
 from .official_parameters import apply_official_update, search_official_updates
@@ -180,17 +186,38 @@ def panel(request, pk, seccion):
     return render(request, "nomina/panel.html", {"nomina": payroll, "seccion": seccion, "detalles": details, "lineas": lines, "prestamos_periodo": loans})
 
 
+def _approved_version_is_current(payroll):
+    snapshot = payroll.snapshot_reglas or {}
+    if not snapshot.get("id"):
+        # Un borrador legado sin referencia no debe obtener una versión inventada.
+        return not snapshot.get("version")
+    end = payroll.periodo.hasta
+    selected = ParametroLegalNomina.objects.select_for_update().filter(
+        empresa=payroll.empresa, pk=snapshot["id"], version=snapshot.get("version"),
+    ).first()
+    if not selected:
+        return False
+    current = ParametroLegalNomina.objects.filter(
+        empresa=payroll.empresa, activo=True, vigente_desde__lte=end,
+    ).filter(Q(vigente_hasta__isnull=True) | Q(vigente_hasta__gte=end)).order_by(
+        "-vigente_desde", "-version"
+    ).first()
+    return current is not None and current.pk == selected.pk
+
+
 @login_required
 @require_POST
 @gestion_humana_requerida("nomina.change_nomina")
 @transaction.atomic
 def estado(request, pk):
-    obj = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
+    obj = get_object_or_404(Nomina.objects.select_for_update(), empresa=_e(request), pk=pk)
     new = request.POST.get("estado", "").upper()
     transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA"}}
     if new not in transitions.get(obj.estado, set()):
         return HttpResponse("Transición no permitida.", status=400)
-    if new == "APROBADA" and obj.incidencias_calculo.filter(bloqueante=True).exists():
+    if new == "APROBADA" and not _approved_version_is_current(obj):
+        return HttpResponse("La versión de parámetros cambió. Recalcule antes de aprobar.", status=409)
+    if new == "APROBADA" and (obj.requiere_revision or obj.incidencias_calculo.filter(bloqueante=True).exists()):
         return HttpResponse(
             "La nómina mantiene incidencias bloqueantes y no puede aprobarse.", status=409
         )
@@ -618,7 +645,33 @@ def regalia_detalle(request, pk):
         "obj": item,
         "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
         "obligacion_pago": obligation,
+        "ajuste": AjusteRegaliaForm(initial={
+            "importe_anterior": obligation.importe_reconocido, "fecha": timezone.localdate(),
+        }) if obligation and obligation.reconocida_en and obligation.estado != "BLOQUEADA"
+        and request.user.has_perms(("nomina.change_regaliapascual", "nomina.reconocer_obligacion_pago",
+                                    "contabilidad.contabilizar_asiento")) else None,
     })
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.change_regaliapascual")
+def regalia_ajustar(request, pk):
+    obligation = get_object_or_404(ObligacionPagoNomina, empresa=_e(request), regalia_id=pk)
+    form = AjusteRegaliaForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Compruebe importe, fecha, referencia y motivo del ajuste.", status=400)
+    data = form.cleaned_data
+    try:
+        adjust_annual_entitlement(
+            context=_operation_context(request), obligation=obligation, amount=data["importe"],
+            expected=data["importe_anterior"], date=data["fecha"], reference=data["referencia"],
+            reason=data["motivo"],
+        )
+    except ValidationError as error:
+        return _service_error(request, error, "nomina:regalia_detalle", pk=pk)
+    messages.success(request, "Ajuste contabilizado. No se modificaron los pagos ni el cálculo aprobado.")
+    return redirect("nomina:regalia_detalle", pk=pk)
 
 
 @login_required
@@ -719,7 +772,8 @@ def pago_crear(request, obligation_id):
     )
     form = PagoNominaForm(
         request.POST or None, request.FILES or None, empresa=_e(request), obligacion=obligation,
-        initial={"monto": obligation.saldo_pendiente, "fecha": timezone.localdate()},
+        initial={"monto": obligation.saldo_pendiente, "fecha": timezone.localdate(),
+                 "clave_idempotencia": str(uuid4())},
     )
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
@@ -751,10 +805,16 @@ def pago_detalle(request, pk):
     )
     return render(request, "nomina/pago_detalle.html", {
         "pago": payment,
+        "control": check_internal_consistency(payment.obligacion),
         "reversion_form": ReversionPagoNominaForm(),
+        "linea_conciliada": payment.movimiento_tesoreria.lineas_extracto.filter(
+            estado="CONCILIADA", importacion__empresa=_e(request),
+        ).first() if payment.estado == "EFECTIVO" and payment.movimiento_tesoreria_id
+        and payment.movimiento_tesoreria.conciliado and request.user.has_perm("nomina.conciliar_pago_nomina") else None,
         "conciliacion_form": ConciliacionPagoNominaForm(
             empresa=_e(request), pago=payment
-        ) if payment.movimiento_tesoreria_id and not payment.movimiento_tesoreria.conciliado else None,
+        ) if payment.estado == "EFECTIVO" and payment.cuenta_id and payment.movimiento_tesoreria_id
+        and not payment.movimiento_tesoreria.conciliado and request.user.has_perm("nomina.conciliar_pago_nomina") else None,
     })
 
 
@@ -815,10 +875,34 @@ def pago_generar_documento(request, pk):
 
 
 @login_required
+@require_POST
+@gestion_humana_requerida("nomina.conciliar_pago_nomina")
+def pago_desconciliar(request, pk):
+    payment = get_object_or_404(PagoNomina, pk=pk, empresa=_e(request), estado="EFECTIVO")
+    form = ReversionPagoNominaForm(request.POST)
+    line_id = request.POST.get("linea_extracto", "")
+    if form.is_valid() and line_id.isdecimal() and len(line_id) <= 18:
+        try:
+            unreconcile_payment(
+                context=_operation_context(request), payment=payment, statement_line_id=int(line_id),
+                reason=form.cleaned_data["motivo"],
+            )
+        except ValidationError as error:
+            return _service_error(request, error, "nomina:pago_detalle", pk=pk)
+        messages.success(request, "Correspondencia bancaria deshecha. No se ha revertido el pago.")
+    else:
+        messages.error(request, "Indique la línea conciliada y un motivo válido.")
+    return redirect("nomina:pago_detalle", pk=pk)
+
+
+@login_required
 @gestion_humana_requerida("nomina.view_pagonomina")
 def pago_documento(request, pk):
     payment = get_object_or_404(PagoNomina, pk=pk, empresa=_e(request))
-    document = get_object_or_404(Documento, pk=payment.documento_id, empresa=_e(request))
+    document = get_object_or_404(
+        Documento, pk=payment.documento_id, empresa=_e(request), object_id=payment.pk,
+        content_type__app_label="nomina", content_type__model="pagonomina",
+    )
     return FileResponse(
         document.archivo.open("rb"), as_attachment=request.GET.get("download") == "1",
         filename=document.nombre_original,

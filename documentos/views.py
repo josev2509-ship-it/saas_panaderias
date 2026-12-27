@@ -30,7 +30,7 @@ def documentos_lista(request):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    qs = Documento.objects.filter(empresa=empresa).select_related("tipo_documento", "creado_por")
+    qs = Documento.sin_comprobantes_nomina().filter(empresa=empresa).select_related("tipo_documento", "creado_por")
     q = request.GET.get("q", "").strip()
     if q:
         qs = qs.filter(Q(titulo__icontains=q) | Q(nombre_original__icontains=q))
@@ -97,7 +97,7 @@ def documento_detalle(request, pk):
     if salida:
         return salida
     documento = get_object_or_404(
-        Documento.objects.select_related("tipo_documento", "creado_por", "documento_anterior"),
+        Documento.sin_comprobantes_nomina().select_related("tipo_documento", "creado_por", "documento_anterior"),
         pk=pk, empresa=empresa,
     )
     return render(request, "documentos/documento_detalle.html", {
@@ -110,7 +110,7 @@ def documento_descargar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(Documento.sin_comprobantes_nomina(), pk=pk, empresa=empresa)
     registrar_evento(
         empresa=empresa, usuario=request.user, request=request, objeto=documento.content_object,
         modulo="documentos", accion=EventoAuditoria.Accion.DESCARGAR_DOCUMENTO,
@@ -129,7 +129,7 @@ def documento_reemplazar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(Documento.sin_comprobantes_nomina(), pk=pk, empresa=empresa)
     form = ReemplazoDocumentoForm(request.POST, request.FILES)
     if form.is_valid():
         try:
@@ -154,7 +154,7 @@ def documento_anular(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(Documento.sin_comprobantes_nomina(), pk=pk, empresa=empresa)
     try:
         anular_documento(documento=documento, usuario=request.user, request=request)
     except ValidationError as error:
