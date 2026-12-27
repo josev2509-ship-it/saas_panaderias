@@ -264,6 +264,8 @@ def dashboard(request):
 def listado(request,tipo):
     e=_e(request);mapa={"reservas":ReservaComercial,"preparaciones":PreparacionPedido,"picking":TareaPicking,"packing":PackingPedido,"despachos":DespachoComercial,"conduces":ConduceComercial,"entregas":EntregaComercial,"facturas":FacturaVenta,"cxc":CuentaPorCobrar,"cobros":ReciboCobro,"factoring":CesionFactoring};m=mapa.get(tipo)
     if not m:raise PermissionDenied
+    if tipo == "factoring" and not request.user.has_perm("comercial.view_cesionfactoring"):
+        raise PermissionDenied
     if tipo=="cxc":
         if not request.user.has_perm("comercial.view_cuentaporcobrar"):raise PermissionDenied
         q=CuentaPorCobrar.objects.filter(empresa=e).select_related("factura__cliente","factura_historica__comprobante","cliente").order_by("-fecha_emision","-pk")

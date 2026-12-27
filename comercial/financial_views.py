@@ -1,5 +1,6 @@
 from decimal import Decimal
 from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 
 from django.contrib.auth.decorators import login_required, permission_required
 from django.http import HttpResponse, JsonResponse
@@ -62,7 +63,8 @@ def cobro_revertir(request, pk): return _ok(revertir_cobro_integral(context=_con
 
 @financial_action("comercial.add_cesionfactoring")
 def factoring_solicitar(request):
-    context = _context(request); cuenta = CuentaPorCobrar.objects.get(pk=request.POST["cuenta_id"], empresa=context.empresa)
+    context = _context(request)
+    cuenta = get_object_or_404(CuentaPorCobrar, pk=request.POST["cuenta_id"], empresa=context.empresa)
     try:
         return _ok(solicitar_factoring(
             context=context, cuenta_id=cuenta.pk, factor=request.POST.get("factor", ""),
