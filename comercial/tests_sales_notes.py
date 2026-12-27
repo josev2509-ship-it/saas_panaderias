@@ -2,11 +2,13 @@ from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 from io import BytesIO
+import hashlib
+import tempfile
 
 from django.contrib.auth.models import Group, Permission, User
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from pypdf import PdfReader
 
@@ -66,15 +68,32 @@ class SalesNotesTest(TestCase):
         self.assertEqual((nota.ncf,nota.ncf_modificado,nota.comprobante_id),(cf.ncf,f.ncf,cf.pk));cf.refresh_from_db();self.assertTrue(cf.usado)
         f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("590.00"));self.assertTrue(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="NOTA_CREDITO").exists())
 
-    def test_debito_electronico_usa_e33_y_aumenta_cxc(self):
-        f,d=self.factura(ncf="E310000000001");self.comprobante("E33","E330000000001")
-        nota=emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo="Flete posterior",modalidad="COMERCIAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
-        self.assertEqual(nota.ncf,"E330000000001");f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,Decimal("1298.00"))
+    def _verificar_limite_electronico(self, tipo, serie):
+        factura, detalle = self.factura(ncf="E310000000001")
+        fiscal = self.comprobante(serie, serie + "0000000001")
+        saldo = factura.cuenta_cobrar.saldo
+        valores = dict(context=self.ctx, tipo=tipo, factura_id=factura.pk,
+                       motivo="Prueba sin transmisión",
+                       lineas=[{"detalle_id": detalle.pk, "cantidad": "1"}])
+        # El mismo contrato se exige en el servicio, sin depender del formulario.
+        with self.assertRaisesMessage(ValidationError, "borrador"):
+            emitir_nota_venta(**valores)
+        with self.assertRaisesMessage(ValidationError, "borrador"):
+            emitir_nota_venta(context=self.ctx, tipo=tipo, factura_id=factura.pk,
+                              monto="118", motivo="Legado", ncf=fiscal.ncf)
+        fiscal.refresh_from_db()
+        factura.cuenta_cobrar.refresh_from_db()
+        self.assertFalse(fiscal.usado)
+        self.assertEqual(factura.cuenta_cobrar.saldo, saldo)
+        self.assertFalse(MovimientoCxC.objects.filter(cuenta=factura.cuenta_cobrar).exists())
+        for modelo in (NotaCreditoVenta, NotaDebitoVenta):
+            self.assertFalse(modelo.objects.filter(factura=factura).exists())
 
-    def test_credito_electronico_usa_e34(self):
-        f,d=self.factura(ncf="E310000000001");self.comprobante("E34","E340000000001")
-        nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Descuento",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
-        self.assertEqual(nota.ncf,"E340000000001")
+    def test_debito_electronico_no_consume_e33_ni_aumenta_cxc(self):
+        self._verificar_limite_electronico("DEBITO", "E33")
+
+    def test_credito_electronico_no_consume_e34_ni_reduce_cxc(self):
+        self._verificar_limite_electronico("CREDITO", "E34")
 
     def test_comercial_sin_factura_fiscal_no_inventa_ncf(self):
         f,d=self.factura(ncf="")
@@ -173,7 +192,102 @@ class SalesNotesTest(TestCase):
         for esperado in ("NOTA DE CR","GUBERNAMENTAL","LIDO HASTA","Modificaci","CLIENTE:","RNC:","PRECIO SIN ITBIS","SUB-TOTAL PRODUCTOS EXENTOS","SUB-TOTAL PRODUCTOS GRAVADOS","FIRMA Y SELLO DE LA EMPRESA"):
             self.assertIn(esperado,texto)
         self.assertIn("B0400000001",texto);self.assertIn(f.ncf,texto);self.assertIn("401505614",texto)
-        self.assertIn("no constituye",texto);self.assertIn("aceptaci",texto);self.assertIn("ante la DGII",texto)
+        for dato_interno in (nota.numero, f.numero, "Ajuste gubernamental"):
+            self.assertNotIn(dato_interno,texto)
+        self.assertEqual((nota.factura_id,nota.motivo),(f.pk,"Ajuste gubernamental"))
+        self.assertNotIn("no constituye",texto);self.assertNotIn("E33/E34",texto);self.assertNotIn("QR",texto)
+
+    def test_pdf_gubernamental_debito_conserva_datos_internos_fuera_del_diseno(self):
+        f,d=self.factura(numero="FV-GOB-2026-002",ncf="B0100000123");self.comprobante("B03","B0300000001")
+        motivo="Cargo por diferencia documentada en el despacho institucional original"
+        nota=emitir_nota_venta(context=self.ctx,tipo="DEBITO",factura_id=f.pk,motivo=motivo,modalidad="GUBERNAMENTAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        self.client.force_login(self.user);response=self.client.get(reverse("comercial:nota_pdf",args=["debito",nota.pk]))
+        reader=PdfReader(BytesIO(response.content));texto="\n".join(page.extract_text() or "" for page in reader.pages)
+        self.assertEqual(len(reader.pages),1)
+        for esperado in ("NOTA DE D", "GUBERNAMENTAL", f.ncf, "B0300000001"):
+            self.assertIn(esperado,texto)
+        for dato_interno in (nota.numero,f.numero,motivo):self.assertNotIn(dato_interno,texto)
+        self.assertEqual((nota.factura_id,nota.motivo),(f.pk,motivo))
+
+    def test_pdf_tradicional_comercial_credito_y_debito_usan_diseno_aprobado(self):
+        self.client.force_login(self.user)
+        casos=(("CREDITO","B04","B0400000001","FV-COM-NC","B0100000201"),("DEBITO","B03","B0300000001","FV-COM-ND","B0100000202"))
+        for indice,(tipo,tipo_ncf,ncf,numero_factura,ncf_factura) in enumerate(casos,1):
+            f,d=self.factura(numero=numero_factura,ncf=ncf_factura);self.comprobante(tipo_ncf,ncf)
+            nota=emitir_nota_venta(context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente=f"pdf-com-{indice}"),tipo=tipo,factura_id=f.pk,motivo=f"Motivo comercial {tipo}",modalidad="COMERCIAL",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+            response=self.client.get(reverse("comercial:nota_pdf",args=[tipo.lower(),nota.pk]));texto="\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(response.content)).pages)
+            titulo="NOTA DE CR" if tipo=="CREDITO" else "NOTA DE D"
+            for esperado in (titulo,nota.numero,ncf,f.numero,f.ncf,"PRODUCTO","PRECIO SIN ITBIS","FIRMA Y SELLO DE LA EMPRESA"):
+                self.assertIn(esperado,texto)
+            self.assertNotIn("GUBERNAMENTAL",texto);self.assertNotIn("E33/E34",texto)
+
+    def test_pdf_electronico_sin_datos_fiscales_autenticos_permanece_bloqueado(self):
+        self.client.force_login(self.user)
+        casos=(("CREDITO","E34","E340000000001","E310000000001"),("DEBITO","E33","E330000000001","E310000000002"))
+        for indice,(tipo,tipo_ncf,ncf,ncf_factura) in enumerate(casos,1):
+            f,d=self.factura(numero=f"FV-ECF-{indice}",ncf=ncf_factura);self.comprobante(tipo_ncf,ncf)
+            from comercial.application.note_drafts import guardar_borrador_electronico
+            nota=guardar_borrador_electronico(
+                context=OperationContext(empresa=self.empresa,usuario=self.user,clave_idempotente=f"pdf-ecf-{indice}"),
+                tipo=tipo,factura_id=f.pk,motivo="Referencia electrónica interna",modalidad="COMERCIAL",
+                lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+            self.assertEqual((nota.estado,nota.ncf,nota.comprobante_id),("BORRADOR","",None))
+            response=self.client.get(reverse("comercial:nota_pdf",args=[tipo.lower(),nota.pk]))
+            self.assertEqual(response.status_code,409);self.assertFalse(response.content.startswith(b"%PDF"));self.assertIn("DGII",response.content.decode())
+            detalle=self.client.get(reverse("comercial:nota_detalle",args=[tipo.lower(),nota.pk]))
+            self.assertContains(detalle,"Borrador interno");self.assertNotContains(detalle,"Descargar PDF")
+
+    def test_borrador_electronico_es_editable_previsualizable_y_no_afecta_cxc(self):
+        f,d=self.factura(numero="FV-ECF-DRAFT",ncf="E310000000099");saldo=f.cuenta_cobrar.saldo
+        self.client.force_login(self.user)
+        crear=reverse("comercial:nota_crear",args=[f.pk])
+        response=self.client.post(crear,{"tipo":"credito","modalidad":"COMERCIAL","motivo":"Borrador inicial","token":"draft-1",f"seleccionar_{d.pk}":"on",f"cantidad_{d.pk}":"2"})
+        self.assertEqual(response.status_code,302)
+        nota=NotaCreditoVenta.objects.get(factura=f)
+        self.assertEqual((nota.estado,nota.ncf,nota.comprobante_id),("BORRADOR","",None))
+        f.cuenta_cobrar.refresh_from_db();self.assertEqual(f.cuenta_cobrar.saldo,saldo)
+        self.assertFalse(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="NOTA_CREDITO").exists())
+        preview=self.client.get(reverse("comercial:nota_pdf_previsualizar",args=["credito",nota.pk]))
+        self.assertEqual(preview.status_code,200);self.assertTrue(preview.content.startswith(b"%PDF"))
+        texto="\n".join(p.extract_text() or "" for p in PdfReader(BytesIO(preview.content)).pages)
+        self.assertIn("BORRADOR",texto);self.assertIn("SIN VALIDEZ FISCAL",texto);self.assertNotIn("C.digo de seguridad",texto)
+        editar=reverse("comercial:nota_editar",args=["credito",nota.pk])
+        self.client.post(editar,{"modalidad":"GUBERNAMENTAL","motivo":"Borrador corregido",f"seleccionar_{d.pk}":"on",f"cantidad_{d.pk}":"1"})
+        nota.refresh_from_db();self.assertEqual((nota.motivo,nota.modalidad,nota.total),("Borrador corregido","GUBERNAMENTAL",Decimal("118.00")))
+
+    def test_pdf_emitido_se_conserva_y_ver_descargar_entregan_mismos_bytes(self):
+        f,d=self.factura(numero="FV-PDF-HIST");self.comprobante("B04","B0400000098")
+        with tempfile.TemporaryDirectory() as media_root,override_settings(MEDIA_ROOT=media_root):
+            nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Histórico",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+            self.assertTrue(nota.pdf_original)
+            self.client.force_login(self.user)
+            ver=self.client.get(reverse("comercial:nota_pdf",args=["credito",nota.pk]));nota.refresh_from_db()
+            self.assertEqual(ver.status_code,200);self.assertTrue(ver["Content-Disposition"].startswith("inline"))
+            self.assertTrue(nota.pdf_original);self.assertEqual(nota.pdf_hash,hashlib.sha256(ver.content).hexdigest());self.assertEqual(nota.pdf_plantilla_version,"notas-tradicionales-v1")
+            descargar=self.client.get(reverse("comercial:nota_pdf_descargar",args=["credito",nota.pk]))
+            self.assertTrue(descargar["Content-Disposition"].startswith("attachment"));self.assertEqual(descargar.content,ver.content)
+            nota.pdf_hash="0"*64
+            with self.assertRaisesMessage(ValidationError,"inmutable"):nota.save()
+
+    def test_historial_unificado_filtra_y_no_expone_otro_tenant(self):
+        f,d=self.factura(numero="FV-FILTRO",ncf="");emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Filtro",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        otra_factura,_=self.factura(empresa=self.other,cliente=self.other_client,moneda=self.ome,ncf="",numero="FV-AJENA")
+        NotaCreditoVenta.objects.create(empresa=self.other,numero="NC-AJENA",factura=otra_factura,motivo="Ajena",estado="BORRADOR",creado_por=self.other_user)
+        self.client.force_login(self.user);response=self.client.get(reverse("comercial:notas_historial"),{"factura":"FV-FILTRO","tipo":"credito"})
+        self.assertContains(response,"FV-FILTRO");self.assertNotContains(response,"FV-AJENA");self.assertNotContains(response,"NC-AJENA")
+
+    def test_nota_emitida_no_se_elimina_fisicamente(self):
+        f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Conservar",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
+        with self.assertRaisesMessage(ValidationError,"no se eliminan"):
+            nota.delete()
+
+    def test_reversion_fiscal_se_bloquea_hasta_confirmacion(self):
+        f,d=self.factura();self.comprobante("B04","B0400000097")
+        resultado=emitir_nota_credito_integrada(context=self.ctx,factura_id=f.pk,motivo="Control fiscal",lineas=[{"detalle_id":d.pk,"cantidad":"1"}]);nota=NotaCreditoVenta.objects.get(pk=resultado["nota_id"])
+        solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Corrección fiscal")
+        autorizar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.approver),solicitud_id=solicitud.pk)
+        with self.assertRaisesMessage(ValidationError,"gestión fiscal"):
+            ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk)
 
     def test_usuario_sin_permiso_no_puede_emitir(self):
         f,_=self.factura(ncf="");usuario=User.objects.create_user("sin-notas",password="x");self.client.force_login(usuario)
@@ -196,11 +310,38 @@ class SalesNotesTest(TestCase):
         solicitud=solicitar_anulacion_nota(context=self.ctx,tipo="CREDITO",nota_id=nota.pk,motivo="Documento emitido por error")
         self.assertEqual(solicitud.estado_fiscal,"PENDIENTE_GESTION_FISCAL")
         autorizada=autorizar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.approver),solicitud_id=solicitud.pk)
+        from django.utils import timezone
+        from comercial.application.note_cancellation import (
+            confirmar_gestion_fiscal_nota, documentar_gestion_fiscal_nota,
+        )
+        from django.core.exceptions import PermissionDenied
+
+        def gestor(nombre, permiso):
+            actor = User.objects.create_user(nombre)
+            actor.user_permissions.add(Permission.objects.get(
+                content_type__app_label="comercial", codename=permiso,
+            ))
+            return OperationContext(empresa=self.empresa, usuario=actor)
+
+        documentador = gestor("documentar-sintetico", "documentar_gestion_fiscal_nota")
+        confirmador = gestor("confirmar-sintetico", "confirmar_gestion_fiscal_nota")
+        with self.assertRaises(ValidationError):
+            confirmar_gestion_fiscal_nota(context=confirmador, solicitud_id=solicitud.pk)
+        with self.assertRaises(PermissionDenied):
+            confirmar_gestion_fiscal_nota(context=documentador, solicitud_id=solicitud.pk)
+        documentar_gestion_fiscal_nota(
+            context=documentador, solicitud_id=solicitud.pk, referencia="FICTICIO-1",
+            resultado="Prueba aislada", procedencia="Fixture local", fecha_gestion=timezone.now(),
+        )
+        confirmar_gestion_fiscal_nota(context=confirmador, solicitud_id=solicitud.pk)
         ejecutada=ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=autorizada.pk)
         nota.refresh_from_db();f.cuenta_cobrar.refresh_from_db();cf.refresh_from_db()
         self.assertEqual((nota.estado,f.cuenta_cobrar.saldo,ejecutada.estado),("ANULADA",Decimal("1180.00"),"EJECUTADA"))
         self.assertEqual(nota.ncf,"B0400000001");self.assertTrue(cf.usado)
         self.assertTrue(ReversionContable.objects.filter(asiento_reversion_id=ejecutada.asiento_reversion_id).exists())
+        self.client.force_login(self.user)
+        ruta_pdf = reverse("comercial:nota_pdf", args=["credito", nota.pk])
+        self.assertEqual(hashlib.sha256(self.client.get(ruta_pdf).content).hexdigest(), nota.pdf_hash)
         self.assertTrue(MovimientoCxC.objects.filter(cuenta=f.cuenta_cobrar,tipo="REVERSO",referencia=f"ANUL:{nota.numero}").exists())
         self.assertTrue(EventoAuditoria.objects.filter(empresa=self.empresa,modulo="o2c_notas",object_id=solicitud.pk).count()>=3)
         repetida=ejecutar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=self.executor),solicitud_id=solicitud.pk);self.assertEqual(repetida.pk,solicitud.pk);self.assertEqual(MovimientoCxC.objects.filter(referencia=f"ANUL:{nota.numero}").count(),1)
@@ -257,3 +398,53 @@ class SalesNotesTest(TestCase):
     def test_usuario_sin_permiso_no_puede_solicitar_anulacion(self):
         f,d=self.factura(ncf="");nota=emitir_nota_venta(context=self.ctx,tipo="CREDITO",factura_id=f.pk,motivo="Ajuste",lineas=[{"detalle_id":d.pk,"cantidad":"1"}])
         with self.assertRaises(PermissionDenied):solicitar_anulacion_nota(context=OperationContext(empresa=self.empresa,usuario=User.objects.create_user("sin-anular")),tipo="CREDITO",nota_id=nota.pk,motivo="No autorizado")
+
+    def test_original_privado_tamper_huerfano_y_tenant(self):
+        from unittest.mock import patch
+
+        factura, linea = self.factura(numero="FV-PRIVADA")
+        self.comprobante("B04", "B0400000883")
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            with self.assertRaisesMessage(ValidationError, "conservar el original"), patch(
+                "django.core.files.storage.FileSystemStorage._save", side_effect=OSError("disco no disponible"),
+            ):
+                emitir_nota_venta(context=self.ctx, tipo="CREDITO", factura_id=factura.pk, motivo="Ajuste",
+                                  lineas=[{"detalle_id": linea.pk, "cantidad": "1"}])
+            factura.cuenta_cobrar.refresh_from_db()
+            self.assertEqual(factura.cuenta_cobrar.saldo, Decimal("1180"))
+            self.assertFalse(NotaCreditoVenta.objects.filter(factura=factura).exists())
+            nota = emitir_nota_venta(context=self.ctx, tipo="CREDITO", factura_id=factura.pk, motivo="Ajuste",
+                                      lineas=[{"detalle_id": linea.pk, "cantidad": "1"}])
+            vista = reverse("comercial:nota_pdf", args=["credito", nota.pk])
+            self.client.force_login(self.other_user)
+            self.assertEqual(self.client.get(vista).status_code, 404)
+            self.client.force_login(self.user)
+            with patch("comercial.note_views._render_pdf", side_effect=AssertionError("No regenerar")):
+                self.assertEqual(self.client.get(vista).status_code, 200)
+                self.assertIn(self.client.get(nota.pdf_original.url).status_code, (403, 404))
+                from pathlib import Path
+                ruta = Path(nota.pdf_original.path)
+                self.assertTrue(ruta.resolve().is_relative_to(Path(media).resolve()))
+                ruta.write_bytes(b"%PDF-alterado")
+                self.assertEqual(self.client.get(vista).status_code, 409)
+                ruta.rename(ruta.with_suffix(".inaccesible"))
+                self.assertEqual(self.client.get(vista).status_code, 409)
+                self.assertFalse(ruta.exists())
+
+    def test_documento_previo_sin_original_falla_sin_reconstruir(self):
+        from unittest.mock import patch
+
+        factura, _ = self.factura(numero="LEG-FV")
+        antigua = NotaCreditoVenta.objects.create(
+            numero="LEG-NC", empresa=self.empresa, factura=factura, motivo="Control",
+            ncf="B0400000311", total=Decimal("1"), creado_por=self.user, estado="EMITIDA",
+        )
+        self.client.force_login(self.user)
+        with patch("comercial.note_views._render_pdf", side_effect=AssertionError("No regenerar")):
+            for vista in ("comercial:nota_pdf", "comercial:nota_pdf_descargar"):
+                resp = self.client.get(reverse(vista, args=["credito", antigua.pk]))
+                self.assertEqual(resp.status_code, 409)
+                self.assertNotIn(b"%PDF", resp.content)
+        antigua.refresh_from_db()
+        self.assertFalse(antigua.pdf_original)
+        self.assertFalse(antigua.pdf_hash)

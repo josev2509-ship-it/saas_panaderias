@@ -214,8 +214,9 @@ def _reservar_ncf_nota(*, factura, tipo, modalidad):
         if modalidad == "GUBERNAMENTAL":
             raise ValidationError("La factura gubernamental debe tener un NCF original.")
         return None
-    electronico = factura.ncf.upper().startswith("E")
-    tipo_ncf = ("E34" if electronico else "B04") if tipo == "CREDITO" else ("E33" if electronico else "B03")
+    if factura.ncf.upper().startswith("E"):
+        raise ValidationError("El ajuste electrónico solo puede guardarse como borrador.")
+    tipo_ncf = "B04" if tipo == "CREDITO" else "B03"
     comprobante = ComprobanteFiscal.objects.select_for_update().filter(
         empresa=factura.empresa, tipo=tipo_ncf, usado=False,
         fecha_validez__gte=timezone.localdate(),
@@ -245,6 +246,8 @@ def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lin
     FacturaVenta.objects.only("pk").get(pk=factura_id,empresa=context.empresa)
     c=CuentaPorCobrar.objects.select_for_update().get(factura_id=factura_id,empresa=context.empresa)
     f=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa)
+    if f.ncf.upper().startswith("E") or (ncf or "").strip().upper().startswith(("E33", "E34")):
+        raise ValidationError("El ajuste electrónico solo puede guardarse como borrador.")
     if f.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite notas.")
     if f.estado=="CEDIDA_FACTORING" or CesionFactoring.objects.filter(cuenta=c).exclude(estado__in=["RECHAZADA","CANCELADA"]).exists():raise ValidationError("La factura tiene una cesión de factoring activa y no admite notas.")
     if lineas:
@@ -273,6 +276,10 @@ def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lin
     else:
         c.saldo+=total;c.monto_original+=total;c.estado="PENDIENTE" if anterior==0 else c.estado;cuenta_campos=["saldo","monto_original","estado","actualizado_en"]
     c.save(update_fields=cuenta_campos);f.save(update_fields=["estado","actualizado_en"]);MovimientoCxC.objects.create(cuenta=c,tipo=f"NOTA_{tipo}",monto=total,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=n.numero)
+    # Las notas tradicionales se archivan una vez, NO al consultar un histórico.
+    if ncf_final.startswith(("B03", "B04")) or not (ncf_final or f.ncf):
+        from comercial.application.note_archive import archivar_original
+        archivar_original(nota=n, empresa=context.empresa, tipo=tipo.lower())
     _audit(context,n,f"Nota de {tipo.lower()} emitida.");_emit(context,NotaCreditoEmitida if tipo=="CREDITO" else NotaDebitoEmitida,n,"emitida",{"monto":str(total)});return n
 
 def emitir_nota_credito(*,context,factura_id,monto,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
