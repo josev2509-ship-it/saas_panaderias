@@ -2462,6 +2462,9 @@ def generar_factura(request):
     comprobante.fecha_uso = timezone.localdate()
     comprobante.save()
 
+    from comercial.application.legacy_cxc import crear_cxc_factura_historica
+    crear_cxc_factura_historica(factura_id=factura.pk,usuario=request.user,request=request)
+
     messages.success(request, f"Factura generada correctamente con NCF {comprobante.ncf}.")
 
     return redirect("facturacion")
@@ -2537,6 +2540,12 @@ def anular_factura(request, factura_id):
     )
 
     if request.method == "POST":
+        from comercial.application.legacy_cxc import cancelar_cxc_factura_historica
+        try:
+            cancelar_cxc_factura_historica(factura_id=factura.pk,usuario=request.user,request=request)
+        except ValidationError as exc:
+            messages.error(request, "; ".join(exc.messages))
+            return redirect("facturacion")
         factura.estado = "anulada"
         factura.save()
 

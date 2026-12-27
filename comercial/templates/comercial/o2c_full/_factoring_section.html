@@ -1,0 +1,153 @@
+<style>
+.financial-detail-page .factoring-card>.factoring-form{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem;position:static;clear:both;width:100%;margin:.75rem 0 1.5rem;padding:1rem;border:1px solid var(--ds-border);border-radius:var(--ds-radius-md);background:var(--ds-surface);box-shadow:none}
+.financial-detail-page .factoring-card>.factoring-form>.form-grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem;width:100%;margin:0}
+.financial-detail-page .factoring-card>.factoring-form>.ds-alert,.financial-detail-page .factoring-card>.factoring-form>button{grid-column:1/-1}
+.financial-detail-page .factoring-card>h3{clear:both;margin-top:1.5rem}
+@media(max-width:600px){.financial-detail-page .factoring-card>.factoring-form,.financial-detail-page .factoring-card>.factoring-form>.form-grid{grid-template-columns:1fr}.financial-detail-page .factoring-card>.factoring-form{padding:.75rem}}
+</style>
+{% if cesion %}
+<section class="card factoring-card" id="seguimiento-factoring">
+  <h2>Factoring {{ cesion.numero }}</h2>
+  <p><strong>{{ cesion.factor }}</strong>{% if cesion.identificacion_factor %} · {{ cesion.identificacion_factor }}{% endif %} · {{ cesion.get_estado_display }}</p>
+  <dl class="factoring-grid">
+    <div><dt>Contrato</dt><dd>{{ cesion.referencia_contrato|default:"—" }}</dd></div>
+    <div><dt>Moneda</dt><dd>{% if cesion.moneda %}{{ cesion.moneda.moneda.codigo }}{% else %}No confirmada{% endif %}</dd></div>
+    <div><dt>Monto cedido</dt><dd>{{ cesion.monto_cedido|floatformat:2 }}</dd></div>
+    <div><dt>Modalidad</dt><dd>{{ cesion.get_modalidad_anticipo_display }}</dd></div>
+    <div><dt>Base del anticipo</dt><dd>{{ cesion.base_anticipo|floatformat:2 }}</dd></div>
+    <div><dt>{% if cesion.modalidad_anticipo == 'MONTO_FIJO' %}Porcentaje equivalente informativo{% else %}Porcentaje pactado{% endif %}</dt><dd>{{ resumen_factoring.porcentaje_equivalente|floatformat:2 }}%</dd></div>
+    <div><dt>Anticipo pactado</dt><dd>{{ cesion.monto_anticipo_acordado|floatformat:2 }}</dd></div>
+    <div><dt>Depósitos registrados del factor</dt><dd>{{ resumen_factoring.depositos_registrados|floatformat:2 }}</dd></div>
+    <div><dt>Recibido imputable al anticipo</dt><dd>{{ resumen_factoring.anticipo_recibido|floatformat:2 }}</dd></div>
+    <div><dt>Pendiente del anticipo</dt><dd>{{ resumen_factoring.anticipo_pendiente|floatformat:2 }}</dd></div>
+    <div><dt>Depósitos posteriores al anticipo</dt><dd>{{ resumen_factoring.depositos_posteriores|floatformat:2 }}</dd></div>
+    <div><dt>Pago del Estado al factor</dt><dd>{{ cesion.monto_pagado_estado|floatformat:2 }}</dd></div>
+  </dl>
+  <p class="ds-help">El anticipo pactado, los depósitos del factor y los cobros del cliente son conceptos independientes. Una programación no acredita un depósito.</p>
+
+  <h3>Cuadre de la liquidación</h3>
+  <dl class="factoring-grid">
+    <div><dt>Obligación cedida</dt><dd>{{ resumen_factoring.monto_cedido|floatformat:2 }}</dd></div>
+    <div><dt>Pago del deudor aplicado</dt><dd>{{ resumen_factoring.pago_deudor_aplicado|floatformat:2 }}</dd></div>
+    <div><dt>Saldo cedido del deudor</dt><dd>{{ resumen_factoring.saldo_deudor_cedido|floatformat:2 }}</dd></div>
+    <div><dt>Comisión aplicada previamente</dt><dd>{{ resumen_factoring.comision_aplicada|floatformat:2 }}</dd></div>
+    <div><dt>Comisión final confirmada</dt><dd>{{ resumen_factoring.comision_final|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Ajuste frente a lo aplicado</dt><dd>{{ resumen_factoring.ajuste_comision|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Otras deducciones definitivas</dt><dd>{{ resumen_factoring.otras_deducciones_finales|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Neto definitivo del factor</dt><dd>{{ resumen_factoring.neto_definitivo|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Depósitos efectivos</dt><dd>{{ resumen_factoring.depositos_efectivos|floatformat:2 }}</dd></div>
+    <div><dt>Diferencia firmada</dt><dd>{{ resumen_factoring.diferencia_firmada|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Pendiente del factor</dt><dd>{{ resumen_factoring.pendiente_factor|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Exceso por resolver</dt><dd>{{ resumen_factoring.exceso_factor|default_if_none:"—"|floatformat:2 }}</dd></div>
+    <div><dt>Reserva retenida</dt><dd>{{ resumen_factoring.reserva_retenida|floatformat:2 }}</dd></div>
+    <div><dt>Reserva liberada</dt><dd>{{ resumen_factoring.reserva_liberada|floatformat:2 }}</dd></div>
+    <div><dt>Reserva recibida</dt><dd>{{ resumen_factoring.reserva_recibida|floatformat:2 }}</dd></div>
+    <div><dt>Liberada pendiente de recibir</dt><dd>{{ resumen_factoring.reserva_liberada_pendiente_recibir|floatformat:2 }}</dd></div>
+    <div><dt>Último depósito efectivo</dt><dd>{{ resumen_factoring.ultimo_deposito_en|date:"d/m/Y"|default:"—" }}</dd></div>
+    <div><dt>Fecha de cierre</dt><dd>{{ cesion.liquidado_en|date:"d/m/Y H:i"|default:"—" }}</dd></div>
+  </dl>
+  {% if resumen_factoring.bloqueos %}
+  <div class="ds-alert ds-alert-warning"><strong>Condiciones pendientes</strong><ul>{% for bloqueo in resumen_factoring.bloqueos %}<li>{{ bloqueo }}</li>{% endfor %}</ul></div>
+  {% elif resumen_factoring.listo_para_cerrar %}
+  <p class="ds-alert ds-alert-success">El cuadre está listo para confirmación expresa.</p>
+  {% endif %}
+  {% if resumen_factoring.cierre_historico_en_revision %}<p class="ds-alert ds-alert-warning">Esta liquidación histórica no posee un cierre durable verificable. Se conserva intacta y requiere reapertura autorizada antes de corregirse.</p>{% endif %}
+
+  <h3>Movimientos registrados</h3>
+  <div class="el-table-shell factoring-movements" role="region" aria-label="Movimientos de factoring" tabindex="0">
+    <table><thead><tr><th>Fecha efectiva</th><th>Registrado</th><th>Tipo</th><th>Referencia</th><th>Monto</th><th>Anticipo</th><th>Remanente</th><th>Reserva</th><th>Sin atribuir</th><th>Observaciones</th><th>Acción</th></tr></thead>
+    <tbody>{% for movimiento in cesion.movimientos.all %}<tr><td>{{ movimiento.fecha_efectiva|date:"d/m/Y" }}</td><td>{{ movimiento.fecha|date:"d/m/Y H:i" }}</td><td>{{ movimiento.tipo }}{% if movimiento.reversion %} · REVERTIDO{% endif %}</td><td>{{ movimiento.referencia|default:"—" }}</td><td>{{ movimiento.monto|floatformat:2 }}</td><td>{{ movimiento.monto_anticipo|floatformat:2 }}</td><td>{{ movimiento.monto_remanente|floatformat:2 }}</td><td>{{ movimiento.monto_reserva|floatformat:2 }}</td><td>{{ movimiento.monto_no_aplicado|floatformat:2 }}</td><td>{{ movimiento.observaciones|default:"—" }}</td><td>{% if puede_revertir_factoring and movimiento.tipo != 'REVERSO' and not movimiento.reversion and cesion.estado != 'LIQUIDADA' %}<form method="post" action="{% url 'comercial:factoring_revertir_movimiento' cesion.pk %}" class="inline-form">{% csrf_token %}<input type="hidden" name="movimiento_id" value="{{ movimiento.pk }}"><input type="hidden" name="clave_idempotencia" value="revertir-{{ cesion.pk }}-{{ movimiento.pk }}"><input name="motivo" required placeholder="Motivo"><button class="btn btn-light" type="submit">Revertir</button></form>{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="11">No hay depósitos ni movimientos registrados.</td></tr>{% endfor %}</tbody></table>
+  </div>
+
+  {% if movimiento_factoring_form %}
+  <h3>Registrar movimiento</h3>
+  <form method="post" action="{{ movimiento_factoring_action }}" class="ds-form factoring-form">{% csrf_token %}
+    {{ movimiento_factoring_form.clave_idempotencia }}
+    {% if movimiento_factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ movimiento_factoring_form.non_field_errors }}</div>{% endif %}
+    {% for field in movimiento_factoring_form.visible_fields %}<label>{{ field.label }}{{ field }}{% for error in field.errors %}<span class="errorlist">{{ error }}</span>{% endfor %}</label>{% endfor %}
+    <button class="btn btn-primary">Registrar movimiento</button>
+  </form>
+  {% endif %}
+
+  {% if liquidacion_factoring_form %}
+  <h3>Confirmar comisión y deducciones definitivas</h3>
+  <form method="post" action="{% url 'comercial:factoring_confirmar_liquidacion' cesion.pk %}" class="ds-form factoring-form" data-settlement-form>{% csrf_token %}
+    {{ liquidacion_factoring_form.clave_idempotencia }}
+    {% if liquidacion_factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ liquidacion_factoring_form.non_field_errors }}</div>{% endif %}
+    {% for field in liquidacion_factoring_form.visible_fields %}<label data-settlement-field="{{ field.name }}">{{ field.label }}{{ field }}{% for error in field.errors %}<span class="errorlist">{{ error }}</span>{% endfor %}</label>{% endfor %}
+    <button class="btn btn-primary">Confirmar condiciones definitivas</button>
+  </form>
+  {% endif %}
+
+  {% if cierre_factoring_form %}
+  <h3>Confirmar cierre</h3>
+  <form method="post" action="{% url 'comercial:factoring_cerrar' cesion.pk %}" class="ds-form factoring-form">{% csrf_token %}
+    {{ cierre_factoring_form.version_esperada }}{{ cierre_factoring_form.clave_idempotencia }}
+    {% if cierre_factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ cierre_factoring_form.non_field_errors }}</div>{% endif %}
+    <label>{{ cierre_factoring_form.confirmar }} {{ cierre_factoring_form.confirmar.label }}</label>
+    <button class="btn btn-primary">Cerrar liquidación</button>
+  </form>
+  {% endif %}
+
+  {% if reapertura_factoring_form %}
+  <h3>Revisión o reapertura autorizada</h3>
+  <form method="post" action="{% url 'comercial:factoring_reabrir' cesion.pk %}" class="ds-form factoring-form">{% csrf_token %}
+    {{ reapertura_factoring_form.cierre_id }}{{ reapertura_factoring_form.clave_idempotencia }}
+    {% if reapertura_factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ reapertura_factoring_form.non_field_errors }}</div>{% endif %}
+    <label>{{ reapertura_factoring_form.motivo.label }}{{ reapertura_factoring_form.motivo }}{% for error in reapertura_factoring_form.motivo.errors %}<span class="errorlist">{{ error }}</span>{% endfor %}</label>
+    <button class="btn btn-light">Reabrir para corrección</button>
+  </form>
+  {% endif %}
+
+  {% if cesion.cierres.exists %}
+  <h3>Historial de cierres</h3>
+  <div class="el-table-shell"><table><thead><tr><th>Ciclo</th><th>Estado</th><th>Neto</th><th>Depósitos</th><th>Diferencia</th><th>Cierre</th><th>Reapertura</th></tr></thead><tbody>{% for cierre in cesion.cierres.all %}<tr><td>{{ cierre.ciclo }}</td><td>{{ cierre.get_estado_display }}{% if cierre.historico_sin_respaldo %} · histórico en revisión{% endif %}</td><td>{{ cierre.neto_definitivo|floatformat:2 }}</td><td>{{ cierre.depositos_efectivos|floatformat:2 }}</td><td>{{ cierre.diferencia_firmada|floatformat:2 }}</td><td>{{ cierre.cerrado_en|date:"d/m/Y H:i"|default:"No acreditado" }}</td><td>{{ cierre.reabierto_en|date:"d/m/Y H:i"|default:"—" }}{% if cierre.motivo_reapertura %}<br>{{ cierre.motivo_reapertura }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+  {% endif %}
+</section>
+{% elif factoring_form %}
+<section class="card factoring-card" id="registrar-factoring">
+  <h2>Registrar acuerdo de factoring</h2>
+  <p class="ds-help">Cliente/deudor: {{ cuenta.cliente.nombre_comercial|default:cuenta.cliente_nombre }} · Moneda: {{ cuenta.moneda.moneda.codigo }}. La base porcentual admitida es el monto cedido.</p>
+  <form method="post" action="{{ factoring_action }}" class="ds-form factoring-form" data-factoring-form>{% csrf_token %}
+    {% if factoring_form.non_field_errors %}<div class="ds-alert ds-alert-danger">{{ factoring_form.non_field_errors }}</div>{% endif %}
+    <div class="form-grid">
+      {% for field in factoring_form %}<label data-field="{{ field.name }}"{% if field.name == 'porcentaje' and factoring_form.modalidad_anticipo.value == 'MONTO_FIJO' %} hidden style="display:none"{% elif field.name == 'monto_anticipo' and factoring_form.modalidad_anticipo.value != 'MONTO_FIJO' %} hidden style="display:none"{% endif %}>{{ field.label }}{{ field }}{% for error in field.errors %}<span class="errorlist">{{ error }}</span>{% endfor %}{% if field.name == 'monto_cedido' %}<small>También será la base explícita del anticipo porcentual.</small>{% endif %}{% if field.name == 'monto_anticipo' %}<small>En modalidad fija este importe se conserva; el porcentaje equivalente es solo informativo.</small>{% endif %}</label>{% endfor %}
+    </div>
+    <button class="btn btn-primary">Registrar cesión</button>
+  </form>
+</section>
+{% elif not cuenta.cliente_id or not cuenta.moneda_id %}
+<section class="card"><strong>Factoring no disponible</strong><p>Confirme de forma inequívoca el cliente y la moneda de esta obligación antes de registrar una cesión.</p></section>
+{% endif %}
+<script>
+document.querySelectorAll("[data-factoring-form]").forEach(function(form){
+  const selector=form.querySelector("[name='modalidad_anticipo']");
+  const porcentaje=form.querySelector("[data-field='porcentaje']");
+  const fijo=form.querySelector("[data-field='monto_anticipo']");
+  if(!selector||!porcentaje||!fijo){return;}
+  function sincronizar(){
+    const esFijo=selector.value==="MONTO_FIJO";
+    porcentaje.hidden=esFijo;
+    fijo.hidden=!esFijo;
+    porcentaje.style.display=esFijo?"none":"";
+    fijo.style.display=esFijo?"":"none";
+    porcentaje.querySelector("input").disabled=esFijo;
+    fijo.querySelector("input").disabled=!esFijo;
+  }
+  selector.addEventListener("change",sincronizar);
+  sincronizar();
+});
+document.querySelectorAll("[data-settlement-form]").forEach(function(form){
+  const selector=form.querySelector("[name='modalidad_comision']");
+  const tasa=form.querySelector("[data-settlement-field='tasa_comision']");
+  const fijo=form.querySelector("[data-settlement-field='comision_final']");
+  if(!selector||!tasa||!fijo){return;}
+  function sincronizar(){
+    const esFijo=selector.value==="MONTO_FIJO";
+    tasa.hidden=esFijo; fijo.hidden=!esFijo;
+    tasa.style.display=esFijo?"none":""; fijo.style.display=esFijo?"":"none";
+    tasa.querySelector("input").disabled=esFijo; fijo.querySelector("input").disabled=!esFijo;
+  }
+  selector.addEventListener("change",sincronizar); sincronizar();
+});
+</script>

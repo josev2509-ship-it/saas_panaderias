@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block extra_head %}
+{{ block.super }}
+<style>
+.financial-detail-page form.ds-form>button{align-self:end;justify-self:start}
+.financial-detail-page .financial-history-scroll,.financial-detail-page .factoring-movements{width:100%;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.financial-detail-page .financial-history-scroll table{min-width:44rem!important}.financial-detail-page .factoring-movements table{min-width:48rem!important}
+.financial-detail-page .factoring-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem;margin:1rem 0}
+.financial-detail-page .factoring-grid div{padding:.75rem;border:1px solid var(--ds-border);border-radius:var(--ds-radius-sm)}
+.financial-detail-page .factoring-grid dt{color:var(--ds-text-muted);font-size:.85rem}.financial-detail-page .factoring-grid dd{margin:.25rem 0 0;font-weight:700}
+.financial-detail-page .factoring-form [hidden]{display:none!important}
+.financial-detail-page .history-scroll-help{display:none}
+@media(max-width:768px){.financial-detail-page{padding:0}.financial-detail-page .history-scroll-help{display:block}}
+</style>
+{% endblock %}
+{% block content %}
+<main class="app-page financial-detail-page">
+  <header class="topbar"><div><h1>CxC · {{ cuenta.numero_documento }}</h1><p>{{ cuenta.cliente.nombre_comercial|default:cuenta.cliente_nombre }} · {{ cuenta.origen }} · {{ cuenta.get_estado_display }}</p></div>{% if cuenta.factura_id %}<a class="btn btn-light" href="{% url 'comercial:factura_financiera' cuenta.factura_id %}">Detalle de factura</a>{% elif cuenta.factura_historica_id %}<a class="btn btn-light" href="{% url 'pdf_factura' cuenta.factura_historica_id %}" target="_blank">Ver factura histórica</a>{% endif %}</header>
+
+  {% include "comercial/o2c_full/_financial_summary.html" %}
+
+  {% if puede_umpi and cuenta.saldo > 0 %}<section class="card"><a class="btn btn-light" href="{% url 'compras:umpi_crear' %}?cuenta_cobrar={{ cuenta.pk }}">Aplicar facturas UMPI</a></section>{% endif %}
+  {% include "comercial/o2c_full/_umpi_section.html" %}
+
+  {% if cuenta.requiere_revision %}<section class="card"><strong>Requiere revisión</strong><p>{{ cuenta.observacion_revision }}</p></section>{% endif %}
+  {% if cuenta.factura_historica_id %}<section class="card"><p>Las notas de crédito y débito permanecen bloqueadas para facturas tradicionales. La ficha conserva el origen histórico sin convertirlo a FacturaVenta.</p></section>{% endif %}
+
+  {% include "comercial/o2c_full/_factoring_section.html" %}
+
+  {% if puede_cobrar and cuenta.saldo > 0 %}<section class="card"><h2>Registrar cobro</h2><form method="post" action="{% url 'comercial:o2c_cobrar' cuenta.pk %}" class="ds-form">{% csrf_token %}<label>Monto<input name="monto" type="number" min="0.01" max="{{ cuenta.saldo }}" step="0.01" required></label><label>Método<select name="metodo"><option>TRANSFERENCIA</option><option>DEPOSITO</option><option>CHEQUE</option><option>EFECTIVO</option><option>COMPENSACION</option></select></label><label>Referencia<input name="referencia" maxlength="100"></label><button class="btn btn-primary">Registrar y aplicar</button></form></section>{% endif %}
+
+  {% include "comercial/o2c_full/_financial_history.html" %}
+</main>
+{% endblock %}

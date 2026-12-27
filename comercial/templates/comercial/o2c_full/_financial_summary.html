@@ -1,0 +1,15 @@
+<section class="metric-grid" aria-label="Resumen financiero">
+  <article class="metric-card"><span>Importe original emitido</span><strong>{{ resumen.importe_original|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Notas de crédito vigentes</span><strong>-{{ resumen.notas_credito|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Notas de débito vigentes</span><strong>+{{ resumen.notas_debito|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Importe ajustado</span><strong>{{ resumen.importe_ajustado|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Cobros aplicados</span><strong>{{ resumen.cobros_aplicados|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Compensaciones aplicadas</span><strong>{{ resumen.compensaciones_aplicadas|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Otros ajustes conciliados</span><strong>{{ resumen.otros_ajustes|floatformat:2 }}</strong></article>
+  <article class="metric-card"><span>Saldo del cliente</span><strong>{{ resumen.saldo_cxc|floatformat:2 }}</strong></article>
+</section>
+<p class="ds-help">
+  Origen {{ resumen.origen }} · Moneda
+  {% if resumen.moneda %}{{ resumen.moneda.moneda.codigo }}{% else %}no confirmada{% endif %}.
+  El saldo procede de la CxC; los depósitos del factor no se consideran cobros del cliente.
+</p>
