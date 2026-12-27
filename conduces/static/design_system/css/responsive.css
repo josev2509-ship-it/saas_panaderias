@@ -58,3 +58,15 @@ body.premium-dashboard-page .ds-topbar-right {display:none}
   .ds-main :is(.umpi-index,.umpi-detail) :is(.metric-grid,.ds-form){grid-template-columns:minmax(0,1fr)!important}
   .ds-main .umpi-index .umpi-index-table td[data-label]{flex-wrap:wrap}
 }
+
+/* Un identificador fiscal o una huella completa no deben ensanchar la página. */
+.ds-main .nota-archivo {overflow-wrap:anywhere}
+.ds-main .nota-archivo code {white-space:normal;word-break:break-all;font-size:.875em}
+.ds-main .nota-partidas table.ds-enterprise-table {min-width:44rem;table-layout:auto}
+.ds-main .nota-partidas :is(th,td):not(:first-child) {white-space:nowrap;overflow-wrap:normal;word-break:normal;text-align:right}
+@media(max-width:768px) {
+  .ds-main .nota-partidas {overflow-x:auto;min-width:0;max-width:100%;overscroll-behavior-inline:contain}
+  .ds-main .nota-partidas table.ds-enterprise-table {min-width:44rem!important;table-layout:auto!important}
+  .ds-main .payroll-detail .ds-tabs {display:flex;flex-wrap:wrap;gap:.3rem;overflow:visible}
+  .ds-main .payroll-detail .ds-tabs .ds-tab {min-width:0;white-space:normal;flex:1 1 9rem;justify-content:center;text-align:center}
+}
