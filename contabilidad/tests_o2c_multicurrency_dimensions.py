@@ -85,3 +85,72 @@ class MulticurrencyDimensionsTest(TestCase):
         self.post(dimensiones={"PROYECTO":self.proyecto.pk});self.assertEqual(Decimal(estado_resultados(empresa=self.empresa,proyecto=self.proyecto.pk)["ingresos"]),Decimal("100"))
     def test_20_balance_por_moneda(self):
         self.post(moneda=self.usd,tasa=self.tasa.tasa);self.assertEqual(Decimal(balance_general(empresa=self.empresa,moneda=self.usd)["activo"]),Decimal("100"))
+
+    def test_libros_desde_portal_y_csv_aislado(self):
+        from django.contrib.auth.models import Permission
+        from django.urls import reverse
+        from .models import LineaAsientoContable
+
+        previo = self.post("100")
+        actual = self.post("101")
+        externo = self.post("102", moneda=self.usd, tasa=self.tasa.tasa)
+        AsientoContable.objects.filter(pk=previo.pk).update(fecha=date(2026,8,1))
+        AsientoContable.objects.filter(pk=externo.pk).update(concepto="=Prueba sintética")
+        antes = (AsientoContable.objects.count(), LineaAsientoContable.objects.count())
+        self.client.force_login(self.user)
+        periodo = {"desde":"2026-08-02", "hasta":"2026-08-30"}
+        diario_url = reverse("contabilidad:diario")
+        mayor_url = reverse("contabilidad:mayor")
+        doc = reverse("contabilidad:asiento_detalle", args=[actual.pk])
+        libro = self.client.get(diario_url, periodo)
+        self.assertContains(libro, doc)
+        self.assertEqual(libro.context["pagina"].paginator.count, 2)
+        self.assertEqual([r["id"] for r in libro.context["pagina"]], [
+            row["id"] for row in diario(empresa=self.empresa, desde=date(2026,8,2), hasta=date(2026,8,30))
+        ])
+        self.assertContains(self.client.get(doc), self.debito.codigo)
+        mayor_html = self.client.get(mayor_url, dict(periodo,cuenta=self.debito.pk))
+        self.assertEqual(mayor_html.context["inicio"], 100)
+        self.assertEqual(mayor_html.context["final"], 6225)
+        self.assertContains(mayor_html, doc)
+        moneda = dict(periodo, moneda=self.dop.pk, cuenta=self.debito.pk)
+        self.assertEqual(self.client.get(mayor_url, moneda).context["final"], 200)
+        self.assertContains(self.client.get(diario_url, dict(periodo,csv=1)), "'=Prueba")
+        self.assertNotContains(self.client.get(diario_url, dict(moneda,csv=1)), "Prueba sintética")
+        for ruta in ("reportes_financieros", "dashboard_enterprise", "balanza", "balance_general", "estado_resultados"):
+            self.assertEqual(self.client.get(reverse("contabilidad:"+ruta)).status_code, 200)
+        self.assertEqual(self.client.get(diario_url, dict(desde="2026-09-23", hasta="2026-01-02")).status_code,400)
+        self.assertEqual(antes, (AsientoContable.objects.count(), LineaAsientoContable.objects.count()))
+        lector = User.objects.create_user("otra-lectura")
+        otra = Empresa.objects.create(usuario=lector,nombre="Café Ajeno")
+        self.client.force_login(lector)
+        self.assertEqual(self.client.get(diario_url).status_code,403)
+        lector.user_permissions.add(Permission.objects.get(content_type__app_label="contabilidad",codename="view_asientocontable"))
+        self.assertNotContains(self.client.get(diario_url,{"empresa":self.empresa.pk}),"Prueba sintética")
+        self.assertEqual(self.client.get(doc).status_code,403)
+        self.assertEqual(self.client.get(diario_url,{"csv":1}).status_code,403)
+        lector.user_permissions.add(Permission.objects.get(content_type__app_label="contabilidad",codename="view_lineaasientocontable"))
+        self.assertEqual(self.client.get(doc).status_code,404)
+        self.assertEqual(self.client.get(mayor_url,{"cuenta":self.debito.pk}).status_code,400)
+        self.assertEqual(self.client.get(diario_url,{"moneda":self.dop.pk}).status_code,400)
+
+    def test_libros_muestran_efectos_canonicos_de_reversion(self):
+        from django.urls import reverse
+        from .api import revertir_documento
+
+        original = self.post()
+        from unittest.mock import patch
+        with patch("contabilidad.services.timezone.localdate", return_value=date(2026, 8, 4)):
+            revertir_documento(context=self.ctx, origen_tipo=original.origen_tipo,
+                               origen_id=original.origen_id, motivo="Corrección de duplicidad")
+        self.client.force_login(self.user)
+        pagina = self.client.get(reverse("contabilidad:diario"))
+        self.assertEqual([r["id"] for r in pagina.context["pagina"]], [
+            r["id"] for r in diario(empresa=self.empresa)
+        ])
+        self.assertTrue(pagina.context["pagina"].paginator.count)
+        libro = self.client.get(reverse("contabilidad:mayor"), {"cuenta":self.debito.pk})
+        self.assertEqual(libro.context["final"], sum(
+            Decimal(r["debito_base"])-Decimal(r["credito_base"])
+            for r in mayor(empresa=self.empresa,cuenta=self.debito.codigo)
+        ))

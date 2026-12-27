@@ -1,1 +1,11 @@
-{% extends "base.html" %}{% block content %}<h1>Dashboard Administrativo y Financiero</h1><div class="metric-grid">{% for k,v in kpis.items %}<article class="metric-card"><strong>{{ v }}</strong><span>{{ k|title }}</span></article>{% endfor %}</div><nav class="module-links"><a href="{% url 'contabilidad:reportes_financieros' %}">Estados financieros</a><a href="{% url 'contabilidad:cuentas_por_pagar' %}">Cuentas por pagar</a><a href="{% url 'contabilidad:facturas_606' %}">DGII 606</a></nav>{% endblock %}
+{% extends "base.html" %}{% block content %}
+<div class="ds-card">
+<p>{{ empresa.nombre }} · Solo lectura</p><h1>Contabilidad</h1>
+<p>Períodos abiertos: {{ kpis.periodos }} · Diarios activos: {{ kpis.diarios }} · Cuentas con movimiento: {{ kpis.cuentas }}</p>
+{% if not kpis.periodos %}<p role="status">No hay períodos abiertos. Puede consultar el histórico, no registrar en un período cerrado.</p>{% endif %}
+{% if not kpis.diarios or not kpis.cuentas %}<p role="status">Revise la habilitación de diarios y cuentas de movimiento.</p>{% endif %}
+{% if not moneda_base %}<p role="status">Falta establecer la moneda base de la empresa.</p>{% endif %}
+<p>Asientos contabilizados de la empresa, sin borradores. Revise el diario y sus líneas para identificar el origen de cada importe.</p>
+<p>Asientos en el libro: <strong>{{ kpis.asientos }}</strong></p>
+{% include "contabilidad/_enlaces.html" %}
+</div>{% endblock %}

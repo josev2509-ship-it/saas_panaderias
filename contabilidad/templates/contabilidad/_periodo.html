@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block content %}
+{% include 'contabilidad/_enlaces.html' %}
+<section class="books">
+<p>Contabilidad · {{ empresa.nombre }}</p>
+<h1>{{ titulo }}</h1>
+<p>{{ criterio|default:"Solo registros contabilizados de esta empresa. Monedas de origen separadas." }}</p>
+<form method="get">{{ form.as_div }}
+<button type="submit">Consultar</button>
+{% if pagina and perms.contabilidad.view_lineaasientocontable %}
+<button type="submit" name="csv" value="1">Exportar CSV</button>{% endif %}
+<a href="{{ request.path }}">Limpiar</a></form>
+{% block informe %}{% endblock %}</section>
+{% endblock %}

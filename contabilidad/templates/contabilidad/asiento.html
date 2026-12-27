@@ -1,0 +1,14 @@
+{% extends 'base.html' %}{% block content %}
+{% include 'contabilidad/_enlaces.html' %}
+<section class="books"><p>{{ empresa.nombre }} · {{ asiento.fecha|date:"d/m/Y" }} · {{ asiento.get_estado_display }}</p>
+<h1>Asiento {{ asiento.numero }}</h1><p>{{ asiento.concepto }}</p>
+<p>Diario {{ asiento.diario.codigo }} · Período {{ asiento.periodo.anio }}-{{ asiento.periodo.mes }} · {{ asiento.moneda.moneda.codigo|default:"Base" }} · Tasa {{ asiento.tasa_cambio }}</p>
+<p>Origen: {% if origen %}<a href="{{ origen }}">{{ asiento.origen_tipo }} · {{ asiento.origen_id }}</a>{% else %}{{ asiento.origen_tipo|default:"Sin documento identificado" }} {{ asiento.origen_id }} · sin enlace autorizado{% endif %}</p>
+<div class="bk-table" tabindex="0" role="region" aria-label="Líneas"><table>
+<thead><tr><th>Cuenta</th><th>Descripción</th><th>Débito</th><th>Crédito</th></tr></thead><tbody>
+{% for linea in lineas %}<tr><td><a href="{% url 'contabilidad:mayor' %}?cuenta={{ linea.cuenta_id }}">{{ linea.cuenta.codigo }} · {{ linea.cuenta.nombre }}</a></td>
+<td>{{ linea.descripcion|default:"—" }}</td><td>{{ linea.debito|floatformat:2 }}</td><td>{{ linea.credito|floatformat:2 }}</td></tr>{% endfor %}
+</tbody><tfoot><tr><th colspan="2">Total del asiento</th><th>{{ asiento.total_debito|floatformat:2 }}</th><th>{{ asiento.total_credito|floatformat:2 }}</th></tr></tfoot>
+</table></div>
+<a href="{% if request.GET.cuenta %}{% url 'contabilidad:mayor' %}{% else %}{% url 'contabilidad:diario' %}{% endif %}?{{ filtros }}">Volver al libro</a>
+</section>{% endblock %}
