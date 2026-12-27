@@ -1,6 +1,8 @@
 {% extends "base.html" %}
-{% load humanize %}
+{% load humanize catalogo_inventario %}
 {% block content %}
+{% pagina_catalogo as catalogo %}
+{% with productos=catalogo.productos q=catalogo.q vista=catalogo.vista anterior=catalogo.anterior siguiente=catalogo.siguiente %}
 <div class="app-page el-page" data-enterprise-list>
   {% include "components/enterprise_list_command_bar.html" %}
   <div class="topbar el-legacy-header" data-enterprise-page-header>
@@ -9,6 +11,11 @@
   </div>
   {% if messages %}<div class="messages">{% for message in messages %}<div class="message {{ message.tags }}">{{ message }}</div>{% endfor %}</div>{% endif %}
   <nav class="form-actions" style="margin-bottom:18px;"><a class="btn {% if vista == 'todos' %}btn-primary{% else %}btn-light{% endif %}" href="?vista=todos">Todos</a><a class="btn {% if vista == 'materias' %}btn-primary{% else %}btn-light{% endif %}" href="?vista=materias">Materias primas</a><a class="btn {% if vista == 'terminados' %}btn-primary{% else %}btn-light{% endif %}" href="?vista=terminados">Productos terminados</a></nav>
+  {% include "inventario/_recorrido.html" with catalogo=True %}
+  <form class="inv-links" method="get"><input type="hidden" name="vista" value="{{ vista }}">
+    <label>Buscar por código o nombre del producto<input type="search" name="q" value="{{ q }}"></label>
+    <button class="btn btn-primary">Buscar</button><a href="?vista={{ vista }}">Limpiar</a>
+  </form>
   <section class="card"><div class="section-header"><h3>Cargar inventario desde Excel</h3><p>Sube materias primas, empaques, consumibles, productos terminados y otros artículos.</p></div><form method="post" action="{% url 'inventario:cargar_excel' %}" enctype="multipart/form-data">{% csrf_token %}<div class="form-grid"><div><label>Archivo Excel</label><input type="file" name="archivo" accept=".xlsx" required></div></div><br><button type="submit" class="btn">Subir inventario</button></form></section>
   <section class="table-card"><div class="section-header"><h3>Productos registrados</h3><p>Total mostrado: {{ productos|length }} productos.</p></div><div class="table-responsive"><table>
   {% if vista == 'terminados' %}
@@ -23,4 +30,9 @@
   {% endif %}
   </table></div></section>
 </div>
+{% if anterior or siguiente %}<nav class="inv-links" aria-label="Páginas">
+{% if anterior %}<a href="{% querystring page=anterior %}">Anterior</a>{% endif %}
+{% if siguiente %}<a href="{% querystring page=siguiente %}">Siguiente</a>{% endif %}
+</nav>{% endif %}
+{% endwith %}
 {% endblock %}

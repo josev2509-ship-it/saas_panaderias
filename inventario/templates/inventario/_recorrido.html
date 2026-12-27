@@ -1,0 +1,21 @@
+<style>
+.inv-links{display:flex;flex-wrap:wrap;align-items:end;gap:.5rem 1rem;margin:0 0 1rem}
+.inv-links a{padding:.6rem .25rem;color:#135899;font-weight:600;text-decoration:underline;text-underline-offset:.2rem}
+.inv-links label{display:grid;gap:.35rem;max-width:100%}
+.inv-links :is(input,select){width:100%;min-width:0}
+.inv-scroll,.com-page .com-card:has(>table),.com-page .com-card:has(>form table){min-width:0;max-width:100%;overflow-x:auto}
+.inv-scroll table{min-width:42rem;width:100%}
+.inv-scroll th,.inv-scroll td{text-align:left;padding:.65rem;border-bottom:1px solid #e3eaf3}
+@media(max-width:768px){.inv-links{gap:.25rem .85rem}.inv-links label{width:100%}.com-page .detail-grid{grid-template-columns:minmax(0,1fr)}.com-page .com-hero{align-items:flex-start;flex-direction:column}.com-page .actions{flex-wrap:wrap;max-width:100%}}
+</style>
+<nav class="inv-links" aria-label="Inventario y producción">
+  <a href="{% url 'inventario:productos' %}">Catálogo</a>
+  <a href="{% url 'inventario:productos' %}?vista=materias">Materias primas</a>
+  <a href="{% url 'inventario:movimientos' %}">Movimientos</a>
+  <a href="{% url 'inventario:produccion_dashboard' %}">Producción</a>
+  {% if not catalogo %}
+  {% if empresa.modulo_inabie or perms.inventario.view_recetaproduccion %}<a href="{% url 'inventario:recetas_lista' %}">Recetas</a>{% endif %}
+  {% if perms.inventario.view_planproduccion %}<a href="{% url 'inventario:planes_lista' %}">Planes</a>{% endif %}
+  {% if perms.inventario.view_ordenproduccion %}<a href="{% url 'inventario:ordenes_lista' %}">Órdenes</a>{% endif %}
+  {% endif %}
+</nav>

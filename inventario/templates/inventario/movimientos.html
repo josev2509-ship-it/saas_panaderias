@@ -1,9 +1,22 @@
 {% extends "base.html" %}
-
 {% block content %}
-<div class="app-page el-page" data-enterprise-list>
-    {% include "components/enterprise_list_header.html" with title="Movimientos de inventario" description="Trazabilidad de entradas, salidas y ajustes." context_label="Inventario" %}
-    {% include "components/enterprise_list_command_bar.html" %}
-    <div class="el-table-shell"><table><thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th data-el-numeric>Cantidad</th><th>Usuario</th></tr></thead><tbody>{% for movimiento in movimientos %}<tr><td>{{ movimiento.fecha|date:"Y-m-d H:i" }}</td><td>{{ movimiento.producto }}</td><td><span class="el-status">{{ movimiento.get_tipo_display }}</span></td><td data-el-numeric>{{ movimiento.cantidad }}</td><td>{{ movimiento.usuario|default:"—" }}</td></tr>{% empty %}<tr><td colspan="5">Todavía no existen registros.</td></tr>{% endfor %}</tbody></table></div>
-</div>
+{% include "inventario/_recorrido.html" %}
+<section class="ds-card el-page" data-enterprise-list>
+{% include "components/enterprise_list_header.html" with title="Movimientos de inventario" description="Entradas y salidas registradas por producto y empresa." context_label="Inventario" count=movimientos.paginator.count %}
+<p>Seleccione el producto para revisar su saldo cronológico por unidad.</p>
+<form class="inv-links" method="get">
+  {% if articulo %}<input type="hidden" name="producto" value="{{ articulo.pk }}"><strong>{{ articulo.nombre }}</strong>{% endif %}
+  <label>Producto o referencia <input type="search" name="q" value="{{ q }}"></label>
+  <label>Tipo <select name="tipo"><option value="">Todos</option>
+    {% for codigo,nombre in tipos %}<option value="{{ codigo }}" {% if codigo == tipo %}selected{% endif %}>{{ nombre }}</option>{% endfor %}
+  </select></label><button class="btn btn-primary">Filtrar</button><a href="{% url 'inventario:movimientos' %}">Limpiar</a>
+</form>
+<div class="inv-scroll" role="region" aria-label="Movimientos" tabindex="0">
+<table><thead><tr><th>Fecha</th><th>Producto · Kardex</th><th>Tipo</th><th>Cantidad</th><th>Referencia</th><th>Saldo registrado</th></tr></thead>
+<tbody>{% for m in movimientos %}<tr>
+<td>{{ m.fecha|date:"d/m/Y" }}</td><td><a href="{% url 'inventario:kardex_producto' m.producto_id %}">{{ m.producto.nombre }}</a></td>
+<td>{{ m.get_tipo_display }}</td><td>{{ m.cantidad|floatformat:"-4" }} {{ m.producto.get_unidad_medida_display }}</td>
+<td>{{ m.referencia|default:"—" }}</td><td>{{ m.saldo_posterior|default_if_none:"Sin captura" }}</td>
+</tr>{% empty %}<tr><td colspan="6">Sin movimientos para esta selección.</td></tr>{% endfor %}</tbody></table>
+</div>{% include "inventario/_paginas.html" with pagina=movimientos %}</section>
 {% endblock %}

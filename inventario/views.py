@@ -21,7 +21,9 @@ from django.http import HttpResponse
 from django.contrib import messages
 from core.application.operation_context import OperationContext
 from core.application.request_idempotency import resolve_idempotency_context
-from .engine import InventoryEngine
+from .engine import InventoryEngine, cantidad_con_signo
+from django.core.paginator import Paginator
+from django.core.exceptions import PermissionDenied
 
 from openpyxl import Workbook, load_workbook
 
@@ -502,30 +504,31 @@ def registrar_devolucion_prestamo(request, prestamo_id):
     return redirect("inventario:prestamos")
 
 @login_required
-def productos_inventario(request):
-    empresa = obtener_empresa_usuario(request)
-    vista = request.GET.get("vista", "todos")
-    if vista not in {"todos", "materias", "terminados"}:
-        vista = "todos"
-    if empresa:
-        from .models import RecetaProduccion
-        recetas = RecetaProduccion.objects.order_by("-version", "-pk")
-        productos = ProductoInventario.objects.filter(empresa=empresa).prefetch_related(
-            Prefetch("recetas_produccion", queryset=recetas, to_attr="recetas_catalogo")
-        )
-        if vista == "materias":
-            productos = productos.filter(tipo="materia_prima")
-        elif vista == "terminados":
-            productos = productos.filter(tipo="producto_terminado")
-        productos = productos.order_by("tipo", "nombre")
-    else:
-        productos = ProductoInventario.objects.none()
+def producto_ficha(request, pk):
+    from .models import RecetaProduccion, OrdenProduccion
 
-    return render(request, "inventario/productos.html", {
-        "titulo": "Productos e inventario",
-        "productos": productos,
-        "vista": vista,
+    empresa = obtener_empresa_usuario(request)
+    if not empresa:
+        raise PermissionDenied
+    producto = get_object_or_404(ProductoInventario, empresa=empresa, pk=pk)
+    recetas = ordenes = None
+    if empresa.modulo_inabie or request.user.has_perm("inventario.view_recetaproduccion"):
+        recetas = RecetaProduccion.objects.filter(
+            empresa=empresa, producto_terminado=producto,
+        ).order_by("-version", "-pk")
+    if request.user.has_perm("inventario.view_ordenproduccion"):
+        ordenes = OrdenProduccion.objects.filter(
+            empresa=empresa, producto_terminado=producto, receta__empresa=empresa,
+        ).order_by("-fecha_programada", "-pk")[:8]
+    return render(request, "inventario/producto_ficha.html", {
+        "empresa": empresa, "producto": producto, "recetas": recetas, "ordenes": ordenes,
     })
+
+
+@login_required
+def productos_inventario(request):
+    # El catálogo de solo lectura utiliza la empresa efectiva del shell en este render.
+    return render(request, "inventario/productos.html", {"titulo": "Productos e inventario"})
 
 
 def _valor_booleano(valor, defecto=True):
@@ -2057,19 +2060,30 @@ def eliminar_ingrediente_receta(request, detalle_id):
 @login_required
 def movimientos(request):
     empresa = obtener_empresa_usuario(request)
-
-    movimientos_qs = (
-        MovimientoInventario.objects
-        .filter(empresa=empresa)
-        .select_related("producto", "usuario")
-        .order_by("-fecha", "-id")
-        if empresa
-        else MovimientoInventario.objects.none()
-    )
-
+    if not empresa:
+        raise PermissionDenied
+    movimientos_qs = MovimientoInventario.objects.filter(
+        empresa=empresa, producto__empresa=empresa,
+    ).select_related("producto", "usuario").order_by("-fecha", "-id")
+    q = request.GET.get("q", "").strip()
+    if q:
+        movimientos_qs = movimientos_qs.filter(
+            models.Q(referencia__icontains=q) | models.Q(producto__nombre__icontains=q)
+            | models.Q(producto__codigo__icontains=q)
+        )
+    articulo = None
+    if request.GET.get("producto"):
+        raw = request.GET["producto"]
+        articulo = get_object_or_404(ProductoInventario, empresa=empresa,
+                                     pk=int(raw) if raw.isdecimal() and len(raw) < 19 else 0)
+        movimientos_qs = movimientos_qs.filter(producto=articulo)
+    tipo = request.GET.get("tipo", "")
+    if tipo:
+        movimientos_qs = movimientos_qs.filter(tipo=tipo)
     contexto = {
-        "titulo": "Movimientos de Inventario",
-        "movimientos": movimientos_qs,
+        "empresa": empresa, "titulo": "Movimientos de inventario",
+        "articulo": articulo, "movimientos": Paginator(movimientos_qs, 40).get_page(request.GET.get("page")),
+        "q": q, "tipo": tipo, "tipos": MovimientoInventario.TIPOS,
     }
 
     return render(
@@ -2176,6 +2190,11 @@ def desactivar_producto_inventario(request, producto_id):
         empresa=empresa
     )
 
+    from django.http import HttpResponseNotAllowed
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    if not request.user.has_perm("inventario.delete_productoinventario"):
+        raise PermissionDenied
     producto.activo = False
     producto.save(update_fields=["activo"])
 
@@ -2296,49 +2315,27 @@ def registrar_movimiento_manual(request):
 @login_required
 def kardex_producto(request, producto_id):
     empresa = obtener_empresa_usuario(request)
-
-    producto = get_object_or_404(
-        ProductoInventario,
-        id=producto_id,
-        empresa=empresa
-    )
-
+    if not empresa:
+        raise PermissionDenied
+    producto = get_object_or_404(ProductoInventario, pk=producto_id, empresa=empresa)
+    # Lectura sin reservar inventario ni generar movimientos.
     movimientos = MovimientoInventario.objects.filter(
-        empresa=empresa,
-        producto=producto
-    ).select_related("usuario").order_by("fecha", "id")
-
-    balance = Decimal("0")
-    filas = []
-
-    for movimiento in movimientos:
-        entrada = Decimal("0")
-        salida = Decimal("0")
-
-        if movimiento.tipo in [
-            "entrada",
-            "entrada_compra",
-            "ajuste",
-            "prestamo_recibido",
-            "devolucion_prestamo",
-        ]:
-            entrada = Decimal(movimiento.cantidad or 0)
-            balance += entrada
-        else:
-            salida = Decimal(movimiento.cantidad or 0)
-            balance -= salida
-
-        filas.append({
-            "movimiento": movimiento,
-            "entrada": entrada,
-            "salida": salida,
-            "balance": balance,
-        })
-
+        empresa=empresa, producto=producto,
+    ).select_related("usuario", "orden_produccion").annotate(variacion=cantidad_con_signo()).order_by("fecha", "id")
+    # Calcular antes de paginar: una segunda página nunca empieza en cero.
+    apertura = movimientos.values_list("saldo_anterior", flat=True).first()
+    movimientos = movimientos.annotate(acumulado=models.Window(
+        expression=Sum(cantidad_con_signo()), order_by=["fecha", "id"],
+    ))
+    pagina = Paginator(movimientos, 40).get_page(request.GET.get("page"))
+    filas = [{
+        "movimiento": m, "entrada": max(m.variacion, 0), "salida": max(-m.variacion, 0),
+        "balance": (apertura or Decimal(0)) + m.acumulado,
+    } for m in pagina]
     return render(request, "inventario/kardex_producto.html", {
-        "producto": producto,
-        "filas": filas,
+        "empresa": empresa, "producto": producto, "filas": filas, "pagina": pagina, "apertura": apertura,
     })
+
 
 
 @login_required

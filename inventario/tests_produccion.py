@@ -152,3 +152,26 @@ class ProduccionSprintTest(TestCase):
         with self.assertRaises(ValidationError):resolver_objeto_permitido(empresa=self.empresa_b,app_label="inventario",model="ordenproduccion",object_id=orden.pk)
         for url in [reverse("inventario:produccion_dashboard"),reverse("inventario:recetas_lista"),reverse("inventario:planes_lista"),reverse("inventario:ordenes_lista"),reverse("inventario:orden_detalle",args=[orden.pk]),reverse("inventario:produccion_programacion_diaria")]:
             self.assertEqual(self.client.get(url).status_code,302)
+
+    def test_recorrido_consulta_ficha_receta_orden_sin_operar(self):
+        from .models import MovimientoInventario
+        self.client.force_login(self.user)
+        orden = self.orden()
+        inicio = MovimientoInventario.objects.count()
+        ficha = reverse("inventario:producto_ficha", args=[self.terminado.pk])
+        receta = reverse("inventario:receta_detalle", args=[self.receta.pk])
+        detalle = reverse("inventario:orden_detalle", args=[orden.pk])
+        self.assertContains(self.client.get(ficha), receta)
+        self.assertContains(self.client.get(receta), reverse("inventario:ordenes_lista"))
+        self.assertContains(self.client.get(reverse("inventario:ordenes_lista"), {
+            "receta": self.receta.pk, "estado": orden.estado,
+        }), detalle)
+        self.assertContains(self.client.get(detalle), "Resultado y trazabilidad")
+        self.assertContains(self.client.get(detalle), receta)
+        self.assertEqual(MovimientoInventario.objects.count(), inicio)
+        for ruta in ("producto_ficha", "kardex_producto"):
+            self.assertEqual(self.client.get(reverse("inventario:" + ruta, args=[self.materia_b.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("inventario:movimientos"), {"producto": self.materia_b.pk}).status_code, 404)
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(detalle).status_code, 403)
+        self.assertEqual(MovimientoInventario.objects.count(), inicio)

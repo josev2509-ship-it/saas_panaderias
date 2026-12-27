@@ -72,7 +72,7 @@ def produccion_dashboard(request):
 def recetas_lista(request):
     empresa,salida=_empresa(request)
     if salida:return salida
-    qs=RecetaProduccion.objects.filter(empresa=empresa).select_related("producto_terminado").annotate(num_ingredientes=Count("ingredientes"))
+    qs=RecetaProduccion.objects.filter(empresa=empresa,producto_terminado__empresa=empresa).select_related("producto_terminado").annotate(num_ingredientes=Count("ingredientes"))
     q=request.GET.get("q","")
     if q:qs=qs.filter(Q(codigo__icontains=q)|Q(nombre__icontains=q)|Q(producto_terminado__nombre__icontains=q))
     if request.GET.get("activa"):qs=qs.filter(activa=request.GET["activa"]=="1")
@@ -351,6 +351,8 @@ def receta_detalle(request,pk):
     empresa,salida=_empresa(request)
     if salida:return salida
     obj=get_object_or_404(RecetaProduccion.objects.prefetch_related("ingredientes__materia_prima"),pk=pk,empresa=empresa)
+    if obj.producto_terminado.empresa_id != empresa.pk or obj.ingredientes.exclude(materia_prima__empresa=empresa).exists():
+        raise PermissionDenied
     ct=ContentType.objects.get_for_model(obj)
     return render(request,"inventario/receta_produccion_detalle.html",{"empresa":empresa,"receta":obj,"documentos":obtener_documentos(obj,empresa),"eventos":EventoAuditoria.objects.filter(empresa=empresa,content_type=ct,object_id=obj.pk)[:20]})
 
@@ -478,10 +480,17 @@ def plan_generar_ordenes(request,pk):
 def ordenes_lista(request):
     empresa,salida=_empresa(request)
     if salida:return salida
-    qs=OrdenProduccion.objects.filter(empresa=empresa).select_related("producto_terminado","responsable","plan")
+    qs=OrdenProduccion.objects.filter(empresa=empresa, producto_terminado__empresa=empresa, receta__empresa=empresa).filter(
+        Q(plan__isnull=True) | Q(plan__empresa=empresa)
+    ).select_related("producto_terminado","responsable","plan")
+    estado = request.GET.get("estado", "")
+    if estado: qs = qs.filter(estado=estado)
+    if request.GET.get("receta"):
+        receta = get_object_or_404(RecetaProduccion, empresa=empresa, pk=request.GET["receta"] if request.GET["receta"].isdecimal() and len(request.GET["receta"]) < 19 else 0)
+        qs = qs.filter(receta=receta)
     q=request.GET.get("q","")
     if q:qs=qs.filter(Q(numero__icontains=q)|Q(producto_terminado__nombre__icontains=q))
-    return render(request,"inventario/ordenes_lista.html",{"empresa":empresa,"ordenes":qs,"q":q})
+    return render(request,"inventario/ordenes_lista.html",{"empresa":empresa,"ordenes":qs,"q":q,"estado":estado,"estados":OrdenProduccion.Estado.choices})
 
 
 def _guardar_orden(request,empresa,orden=None):
@@ -516,8 +525,14 @@ def orden_detalle(request,pk):
     empresa,salida=_empresa(request)
     if salida:return salida
     obj=get_object_or_404(OrdenProduccion.objects.select_related("producto_terminado","receta","plan","responsable").prefetch_related("necesidades__materia_prima"),pk=pk,empresa=empresa)
+    if (obj.producto_terminado.empresa_id != empresa.pk or obj.receta.empresa_id != empresa.pk
+            or (obj.plan_id and obj.plan.empresa_id != empresa.pk)
+            or obj.necesidades.exclude(empresa=empresa, materia_prima__empresa=empresa).exists()
+            or obj.consumos_reales.exclude(empresa=empresa, materia_prima__empresa=empresa).exists()):
+        raise PermissionDenied
+    movimientos = obj.movimientos_inventario.filter(empresa=empresa, producto__empresa=empresa).select_related("producto")
     ct=ContentType.objects.get_for_model(obj)
-    return render(request,"inventario/orden_detalle.html",{"empresa":empresa,"orden":obj,"documentos":obtener_documentos(obj,empresa),"eventos":EventoAuditoria.objects.filter(empresa=empresa,content_type=ct,object_id=obj.pk)[:20],"inicio_form":InicioOrdenForm(initial={"cantidad_iniciada":obj.cantidad_planificada}),"completar_form":CompletarOrdenForm()})
+    return render(request,"inventario/orden_detalle.html",{"empresa":empresa,"orden":obj,"movimientos_orden":movimientos,"documentos":obtener_documentos(obj,empresa),"eventos":EventoAuditoria.objects.filter(empresa=empresa,content_type=ct,object_id=obj.pk)[:20],"inicio_form":InicioOrdenForm(initial={"cantidad_iniciada":obj.cantidad_planificada}),"completar_form":CompletarOrdenForm()})
 
 
 def _accion_orden(request,pk,accion):

@@ -389,17 +389,9 @@ class InventoryEngine:
         return reconstruir_stock_cacheado(context=context, producto=producto, motivo=motivo)
 
 
-def calcular_saldo_desde_movimientos(producto, hasta_fecha=None):
-    """Calculate the ledger independently; never trust cached posterior balances."""
-    movements = MovimientoInventario.objects.filter(
-        empresa=producto.empresa, producto=producto
-    )
-    if hasta_fecha:
-        movements = movements.filter(fecha__lte=hasta_fecha)
-    opening = movements.order_by("fecha", "id").values_list(
-        "saldo_anterior", flat=True
-    ).first()
-    signed = movements.aggregate(total=Sum(Case(
+def cantidad_con_signo():
+    """Expresión compartida por la conciliación y las filas del kardex."""
+    return Case(
         When(
             Q(naturaleza=MovimientoInventario.Naturaleza.ENTRADA)
             | Q(naturaleza="", tipo__in=ENTRADAS),
@@ -412,7 +404,20 @@ def calcular_saldo_desde_movimientos(producto, hasta_fecha=None):
         ),
         default=Value(0),
         output_field=DecimalField(max_digits=18, decimal_places=4),
-    )))["total"]
+    )
+
+
+def calcular_saldo_desde_movimientos(producto, hasta_fecha=None):
+    """Calculate the ledger independently; never trust cached posterior balances."""
+    movements = MovimientoInventario.objects.filter(
+        empresa=producto.empresa, producto=producto
+    )
+    if hasta_fecha:
+        movements = movements.filter(fecha__lte=hasta_fecha)
+    opening = movements.order_by("fecha", "id").values_list(
+        "saldo_anterior", flat=True
+    ).first()
+    signed = movements.aggregate(total=Sum(cantidad_con_signo()))["total"]
     return Decimal(opening or 0) + Decimal(signed or 0)
 
 

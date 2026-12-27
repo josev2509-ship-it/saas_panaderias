@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "inventario/_recorrido.html" %}
+<div class="ds-card">
+  <p>{{ producto.codigo }} · {{ producto.get_tipo_display }}</p>
+  <h1>{{ producto.nombre }}</h1>
+  <p>{{ producto.activo|yesno:"Activo,Inactivo" }} · Existencia global del producto</p>
+  <h2>{{ producto.stock_actual|floatformat:"-4" }} {{ producto.get_unidad_medida_display }}</h2>
+  <nav class="inv-links" aria-label="Acciones del producto">
+    <a href="{% url 'inventario:kardex_producto' producto.pk %}">Consultar Kardex</a>
+    <a href="{% url 'inventario:movimientos' %}?producto={{ producto.pk }}">Movimientos del producto</a>
+    {% if perms.inventario.change_productoinventario %}<a href="{% url 'inventario:editar_producto_inventario' producto.pk %}">Editar producto</a>{% endif %}
+  </nav>
+  {% if producto.activo and perms.inventario.delete_productoinventario %}
+  <form method="post" action="{% url 'inventario:desactivar_producto_inventario' producto.pk %}">
+    {% csrf_token %}<button class="btn btn-danger" type="submit">Desactivar producto</button>
+  </form>{% endif %}
+</div>
+{% if recetas is not None %}
+<section class="ds-card"><h2>Recetas y versiones</h2>
+  {% for receta in recetas %}<p><a href="{% url 'inventario:receta_detalle' receta.pk %}">{{ receta.codigo }} · {{ receta.nombre }} · v{{ receta.version }}</a> · {{ receta.rendimiento_base }} {{ receta.unidad_rendimiento }} · {{ receta.activa|yesno:"Activa,Inactiva" }}</p>
+  {% empty %}<p>No hay recetas para este producto.</p>{% endfor %}
+</section>{% endif %}
+{% if ordenes is not None %}<section class="ds-card"><h2>Producción reciente</h2>
+  {% for orden in ordenes %}<p><a href="{% url 'inventario:orden_detalle' orden.pk %}">{{ orden.numero }}</a> · {{ orden.fecha_programada|date:"d/m/Y" }} · {{ orden.get_estado_display }} · {{ orden.cantidad_producida }} {{ orden.unidad_medida }}</p>
+  {% empty %}<p>Sin órdenes registradas.</p>{% endfor %}
+</section>{% endif %}
+{% endblock %}
