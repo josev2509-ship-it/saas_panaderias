@@ -496,3 +496,47 @@ class CarteraTest(TestCase):
         resumen = self.client.get(detail(a)).context["resumen"]
         self.assertEqual((resumen["saldo"], resumen["reversos"], resumen["alertas"]), (10000, 7000, []))
         self.assertEqual(self.client.get(detail(b)).context["resumen"]["saldo"], 3000)
+
+    @override_settings(STORAGES={
+        "default": {"BACKEND": "django.core.files.storage.InMemoryStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    })
+    def test_soportes_no_se_publican_por_conocer_la_url(self):
+        from contextlib import closing
+        from django.contrib.contenttypes.models import ContentType
+        from documentos.models import Documento
+
+        def adjuntar(nombre, **extra):
+            return Documento.objects.create(
+                empresa=self.empresa, content_type=ContentType.objects.get_for_model(self.account),
+                object_id=self.account.pk, titulo=nombre, nombre_original="ejemplo.txt",
+                extension="txt", tamano_bytes=4, archivo=SimpleUploadedFile("ejemplo.txt", b"demo"), **extra,
+            )
+
+        visible = adjuntar("Archivo autorizado")
+        reservado = adjuntar("Archivo restringido", confidencial=True)
+        archivo = reverse("documentos:descargar", args=[visible.pk])
+        privado = reverse("documentos:descargar", args=[reservado.pk])
+        actor = User.objects.create_user("lector-de-cartera")
+        Empresa.objects.create(usuario=actor, nombre="Otra entidad de prueba", modulo_compras=True)
+        permisos = Permission.objects.filter(codename__in=["view_documento", "view_cuentaporpagarenterprise"])
+        actor.user_permissions.set(permisos)
+        self.client.force_login(actor)
+        self.assertEqual(self.client.get(archivo, {"empresa": self.empresa.pk}).status_code, 404)
+        self.user.user_permissions.clear()
+        self.user.user_permissions.add(permisos.get(codename="view_cuentaporpagarenterprise"))
+        self.client.force_login(self.user)
+        self.assertNotContains(self.client.get(detail(self.account)), visible.titulo)
+        self.assertEqual(self.client.get(archivo).status_code, 404)
+        self.user.user_permissions.set(permisos)
+        self.client.force_login(self.user)
+        before = huella()
+        page = self.client.get(detail(self.account))
+        self.assertContains(page, archivo)
+        self.assertNotContains(page, reservado.titulo)
+        self.assertNotContains(page, visible.archivo.name)
+        self.assertEqual(self.client.get(privado).status_code, 404)
+        with closing(self.client.get(archivo)) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), b"demo")
+        self.assertEqual(huella(), before)
