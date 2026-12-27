@@ -502,7 +502,6 @@ class CarteraTest(TestCase):
         "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
     })
     def test_soportes_no_se_publican_por_conocer_la_url(self):
-        from contextlib import closing
         from django.contrib.contenttypes.models import ContentType
         from documentos.models import Documento
 
@@ -536,7 +535,9 @@ class CarteraTest(TestCase):
         self.assertNotContains(page, reservado.titulo)
         self.assertNotContains(page, visible.archivo.name)
         self.assertEqual(self.client.get(privado).status_code, 404)
-        with closing(self.client.get(archivo)) as response:
-            self.assertEqual(response.status_code, 200)
-            self.assertEqual(b"".join(response.streaming_content), b"demo")
+        response = self.client.get(archivo)
+        self.assertEqual(response.status_code, 200)
+        # El cliente de Django cierra el FileResponse al agotar el iterador.
+        self.assertEqual(b"".join(response.streaming_content), b"demo")
+        self.assertTrue(response.closed)
         self.assertEqual(huella(), before)
