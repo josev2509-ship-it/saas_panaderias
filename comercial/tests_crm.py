@@ -63,6 +63,58 @@ class CRMEnterpriseTest(TestCase):
             response=self.client.get(reverse("comercial:crm_exportar",args=["prospectos",fmt]));self.assertEqual(response.status_code,200);self.assertTrue(response["Content-Type"].startswith(ctype))
     def test_demo_command_dry_run_does_not_write(self):
         out=StringIO();call_command("generar_datos_demo_crm",empresa=self.e.pk,dry_run=True,stdout=out);self.assertIn("30 prospectos",out.getvalue());self.assertEqual(Prospecto.objects.count(),0)
+
+    def test_dashboard_resumen_con_varios_estados_y_otra_empresa(self):
+        def prospecto(empresa, numero, estado):
+            return Prospecto.objects.create(
+                empresa=empresa, numero=numero, nombre=numero, estado=estado,
+            )
+
+        self.client.force_login(self.u)
+        url = reverse("comercial:crm_dashboard")
+        vacio = self.client.get(url)
+        self.assertEqual(vacio.context["resumen"]["tasa_conversion"], 0)
+        self.assertContains(vacio, "Sin oportunidades.")
+
+        principal = prospecto(self.e, "P1", "NUEVO")
+        estados = ("CONTACTADO", "CONTACTADO", "CALIFICADO", "CONVERTIDO", "DESCARTADO")
+        for i, estado in enumerate(estados, 2):
+            prospecto(self.e, f"P{i}", estado)
+        ajeno = prospecto(self.otro, "P1", "CONVERTIDO")
+        for etapa in ("IDENTIFICADA", "PROPUESTA", "GANADA", "PERDIDA", "CANCELADA"):
+            self.oportunidad(principal, etapa=etapa)
+        OportunidadComercial.objects.create(
+            empresa=self.otro, prospecto=ajeno, numero="EXT-1", titulo="Venta externa",
+            etapa="GANADA", fecha_apertura=date.today(),
+        )
+        ahora = timezone.now()
+        self.actividad(principal, asunto="Pendiente atrasada", fecha_inicio=ahora - timedelta(days=1))
+        self.actividad(
+            principal, asunto="En curso", estado="EN_PROGRESO", fecha_inicio=ahora + timedelta(days=1),
+        )
+        ActividadComercial.objects.create(
+            empresa=self.otro, prospecto=ajeno, responsable=self.otro_u, tipo="LLAMADA",
+            asunto="Actividad de otra empresa", fecha_inicio=ahora + timedelta(hours=1),
+        )
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertLessEqual(len(queries), 20)
+        esperado = {
+            "prospectos": 6, "nuevos": 1, "contactados": 2, "calificados": 1, "convertidos": 1,
+            "tasa_conversion": 16.67, "oportunidades_abiertas": 2, "ganadas": 1, "perdidas": 1,
+            "actividades_pendientes": 2, "actividades_vencidas": 1,
+        }
+        self.assertEqual(list(response.context["resumen"].items()), list(esperado.items()))
+        self.assertEqual(obtener_resumen_crm(empresa=self.e), esperado)
+        self.assertEqual(sum(fila["cantidad"] for fila in response.context["pipeline"]), 5)
+        self.assertEqual([a.asunto for a in response.context["proximas"]], ["En curso"])
+        self.assertEqual([a.asunto for a in response.context["vencidas"]], ["Pendiente atrasada"])
+        self.assertContains(response, "En curso")
+        self.assertContains(response, "Pendiente atrasada")
+        self.assertNotContains(response, "Actividad de otra empresa")
+
     def test_dashboard_query_budget(self):
         self.client.force_login(self.u)
         with CaptureQueriesContext(connection) as queries:response=self.client.get(reverse("comercial:crm_dashboard"))
