@@ -83,10 +83,8 @@ def historia_umpi(request, empresa, debts):
     if not request.user.has_perm("contabilidad.view_compensacionp2p"):
         return {}
     lines = lectura.lineas_umpi(empresa)
-    if lines is None:
-        return {"umpi_no_integrada": True}
     result = lines.filter(cuenta_pagar__in=debts).order_by("-pk")
-    return {"umpi": result[:12]}
+    return {"umpi": result[:12], "proveedor_umpi": debts.values_list("proveedor_id", flat=True).first()}
 
 
 def listar_cxp(request):

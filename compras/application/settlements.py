@@ -21,6 +21,10 @@ def _numero(context,tipo,clave):return obtener_siguiente_numero(empresa=context.
 
 def _validar_destino(cxc):
     # La CxC ya se encuentra bloqueada. No hay una regla para compensar al tercero.
+    if (cxc.documento.empresa_id != cxc.empresa_id
+            or cxc.moneda_id and cxc.moneda.empresa_id != cxc.empresa_id
+            or cxc.cliente_id and cxc.cliente.empresa_id != cxc.empresa_id):
+        raise ValidationError("El documento de destino no pertenece a la empresa.")
     if CesionFactoring.objects.filter(cuenta=cxc).exclude(
         estado__in=("CANCELADA", "RECHAZADA", "LIQUIDADA")
     ).exists():
@@ -33,13 +37,16 @@ def proponer_compensacion(*,context,cuenta_pagar_id,monto,clave_idempotencia,cue
     if existente:return existente
     fuentes=sum(bool(x) for x in (cuenta_cobrar_id,anticipo_id,nota_credito_id))
     if fuentes!=1:raise ValidationError("Seleccione exactamente una fuente de compensacion.")
+    # Orden compartido con el lote UMPI para evitar la inversión CxP → CxC.
+    cxc = None
+    if cuenta_cobrar_id:
+        cxc = CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_cobrar_id, empresa=context.empresa)
+        _validar_destino(cxc)
     cxp=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=cuenta_pagar_id,empresa=context.empresa)
     amount=Decimal(str(monto));tasa=Decimal(str(tasa_cambio));base=(amount*tasa).quantize(Decimal("0.01"))
     if amount<=0 or amount>cxp.saldo or tasa<=0:raise ValidationError("Monto o tasa de compensacion invalido.")
-    cxc=anticipo=nota=None
+    anticipo=nota=None
     if cuenta_cobrar_id:
-        cxc=CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_cobrar_id,empresa=context.empresa)
-        _validar_destino(cxc)
         if amount>cxc.saldo:raise ValidationError("La compensacion excede la CxC.")
     elif anticipo_id:
         anticipo=AnticipoProveedor.objects.select_for_update().get(pk=anticipo_id,empresa=context.empresa,proveedor=cxp.proveedor,estado="DISPONIBLE")
@@ -60,20 +67,20 @@ def aprobar_compensacion(*,context,compensacion_id):
 @transaction.atomic
 def aplicar_compensacion_aprobada(*,context,compensacion_id):
     from contabilidad.api import contabilizar_compensacion_p2p
-    comp=CompensacionP2P.objects.select_for_update().select_related("cuenta_pagar").get(pk=compensacion_id,empresa=context.empresa)
+    comp=CompensacionP2P.objects.select_for_update().get(pk=compensacion_id,empresa=context.empresa)
     if comp.estado=="APLICADA":return comp
     if comp.estado!="APROBADA":raise ValidationError("La compensacion requiere aprobacion.")
-    cxp=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=comp.cuenta_pagar_id,empresa=context.empresa)
-    if comp.monto>cxp.saldo:raise ValidationError("Saldo CxP insuficiente.")
-    cxc=anticipo=nota=None
+    anticipo=nota=cxc=None
     if comp.cuenta_cobrar_id:
         cxc=CuentaPorCobrar.objects.select_for_update().get(pk=comp.cuenta_cobrar_id,empresa=context.empresa)
         _validar_destino(cxc)
         if comp.monto>cxc.saldo:raise ValidationError("Saldo CxC insuficiente.")
-    elif comp.anticipo_id:
+    cxp=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=comp.cuenta_pagar_id,empresa=context.empresa)
+    if comp.monto>cxp.saldo:raise ValidationError("Saldo CxP insuficiente.")
+    if comp.anticipo_id:
         anticipo=AnticipoProveedor.objects.select_for_update().get(pk=comp.anticipo_id,empresa=context.empresa)
         if comp.monto>anticipo.saldo:raise ValidationError("Saldo de anticipo insuficiente.")
-    else:
+    elif comp.nota_credito_id:
         nota=NotaCreditoProveedor.objects.select_for_update().get(pk=comp.nota_credito_id,empresa=context.empresa)
         if comp.monto>nota.saldo_disponible:raise ValidationError("Saldo de nota insuficiente.")
     anterior=cxp.saldo;cxp.saldo-=comp.monto;cxp.estado="PAGADA" if cxp.saldo==0 else "PARCIAL";cxp.save(update_fields=["saldo","estado"]);MovimientoCxP.objects.create(cuenta=cxp,tipo="COMPENSACION",monto=-comp.monto,saldo_anterior=anterior,saldo_posterior=cxp.saldo)
@@ -93,13 +100,26 @@ def aplicar_compensacion(*,context,**kwargs):
 
 @transaction.atomic
 def revertir_compensacion(*,context,compensacion_id,motivo):
+    return _revertir_compensacion(context=context, compensacion_id=compensacion_id, motivo=motivo)
+
+
+def _revertir_compensacion(*,context,compensacion_id,motivo,linea_umpi=None):
     from contabilidad.api import revertir_compensacion_p2p
-    comp=CompensacionP2P.objects.select_for_update().select_related("cuenta_pagar").get(pk=compensacion_id,empresa=context.empresa)
+    comp=CompensacionP2P.objects.select_for_update().get(pk=compensacion_id,empresa=context.empresa)
+    from contabilidad.models import LineaAplicacionUMPI
+    linked = LineaAplicacionUMPI.objects.filter(compensacion=comp).values_list("pk", flat=True).first()
+    if linked is not None and getattr(linea_umpi, "pk", None) != linked:
+        raise ValidationError("Revierta la línea desde el lote UMPI para conservar su historial.")
     if comp.estado=="REVERSADA":return comp
     if comp.estado!="APLICADA" or not motivo:raise ValidationError("Compensacion no reversible.")
-    cxp=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=comp.cuenta_pagar_id);anterior=cxp.saldo;cxp.saldo+=comp.monto;cxp.estado="PENDIENTE";cxp.save(update_fields=["saldo","estado"]);MovimientoCxP.objects.create(cuenta=cxp,tipo="REVERSO_COMPENSACION",monto=comp.monto,saldo_anterior=anterior,saldo_posterior=cxp.saldo)
     if comp.cuenta_cobrar_id:
-        cxc=CuentaPorCobrar.objects.select_for_update().get(pk=comp.cuenta_cobrar_id,empresa=context.empresa);ant=cxc.saldo;cxc.saldo+=comp.monto;cxc.estado="PENDIENTE";cxc.save(update_fields=["saldo","estado"]);MovimientoCxC.objects.create(cuenta=cxc,tipo="REVERSO",monto=comp.monto,saldo_anterior=ant,saldo_posterior=cxc.saldo,referencia=comp.numero)
+        cxc=CuentaPorCobrar.objects.select_for_update().get(
+            pk=comp.cuenta_cobrar_id, empresa=context.empresa
+        )
+        _validar_destino(cxc)
+    cxp=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=comp.cuenta_pagar_id,empresa=context.empresa);anterior=cxp.saldo;cxp.saldo+=comp.monto;cxp.estado="PARCIAL" if cxp.saldo<cxp.monto_original else "PENDIENTE";cxp.save(update_fields=["saldo","estado"]);MovimientoCxP.objects.create(cuenta=cxp,tipo="REVERSO_COMPENSACION",monto=comp.monto,saldo_anterior=anterior,saldo_posterior=cxp.saldo)
+    if comp.cuenta_cobrar_id:
+        ant=cxc.saldo;cxc.saldo+=comp.monto;cxc.estado="PARCIAL" if cxc.saldo<cxc.monto_original else "PENDIENTE";cxc.save(update_fields=["saldo","estado"]);MovimientoCxC.objects.create(cuenta=cxc,tipo="REVERSO",monto=comp.monto,saldo_anterior=ant,saldo_posterior=cxc.saldo,referencia=comp.numero)
     elif comp.anticipo_id:
         fuente=AnticipoProveedor.objects.select_for_update().get(pk=comp.anticipo_id,empresa=context.empresa);fuente.saldo+=comp.monto;fuente.estado="DISPONIBLE";fuente.save(update_fields=["saldo","estado"])
     else:

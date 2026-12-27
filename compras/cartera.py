@@ -1,7 +1,7 @@
 """Lectura de obligaciones P2P. No cambia el aging ni reconstruye aplicaciones."""
 from decimal import Decimal
 
-from django.apps import apps
+from contabilidad.models import LineaAplicacionUMPI
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Count, F, Q, Sum
@@ -55,26 +55,18 @@ def puede_pagar(cuenta):
             and cuenta.factura.estado in PAGABLES and cuenta.moneda.activa)
 
 
-def con_empresa_umpi():
-    # 06-B no está en el grafo de todas las instalaciones. Nunca deducir UMPI de un texto.
-    try:
-        return apps.get_model("contabilidad", "LineaAplicacionUMPI")
-    except LookupError:
-        return None
-
-
 def lineas_umpi(empresa):
-    model = con_empresa_umpi()
-    if model is None:
-        return None
-    return model.objects.filter(
+    return LineaAplicacionUMPI.objects.filter(
         aplicacion__empresa=empresa, cuenta_pagar__empresa=empresa,
+        aplicacion__proveedor__empresa=empresa, cuenta_pagar__proveedor__empresa=empresa,
+        factura_proveedor__empresa=empresa, moneda__empresa=empresa,
+        factura_proveedor__moneda_id=F("moneda_id"), factura_proveedor__proveedor_id=F("aplicacion__proveedor_id"),
         aplicacion__proveedor_id=F("cuenta_pagar__proveedor_id"),
         factura_proveedor_id=F("cuenta_pagar__factura_id"),
         aplicacion__cuenta_cobrar__empresa=empresa, aplicacion__cuenta_cobrar__moneda_id=F("moneda_id"),
         aplicacion__moneda_id=F("moneda_id"),
         moneda_id=F("cuenta_pagar__moneda_id"),
-    ).select_related("aplicacion", "cuenta_pagar__moneda__moneda", "cuenta_pagar__moneda__moneda", "cuenta_pagar__factura", "compensacion")
+    ).select_related("aplicacion", "cuenta_pagar__moneda__moneda", "cuenta_pagar__factura", "compensacion")
 
 
 def resumen(cuenta):

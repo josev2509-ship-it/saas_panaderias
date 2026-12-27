@@ -74,7 +74,11 @@ def accion_compensacion(request,pk,accion):
    aplicar_compensacion_aprobada(context=ctx,compensacion_id=pk)
   except ValidationError as exc:
    return HttpResponse("No se autorizó la compensación. Revise saldos y cesiones de factoring.", status=409)
- elif accion=="revertir":revertir_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
+ elif accion=="revertir":
+  try:
+   revertir_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
+  except ValidationError:
+   return HttpResponse("No se autorizó el reverso. Para UMPI utilice el lote de origen.", status=409)
  elif accion=="anular":anular_compensacion(context=ctx,compensacion_id=pk,motivo=request.POST.get("motivo",""))
  else:return HttpResponse(status=404)
  return redirect("compras:p2p_settlements","compensaciones")

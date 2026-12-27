@@ -1,8 +1,14 @@
 from django.urls import path
-from . import inabie_views, p2p_finance_views, p2p_operational_views, p2p_views, settlements_views, views
+from . import inabie_views, p2p_finance_views, p2p_operational_views, p2p_views, settlements_views, umpi_views, views
 
 app_name="compras"
 urlpatterns=[
+    path("p2p/umpi/",umpi_views.aplicaciones_lista,name="umpi_lista"),
+    path("p2p/umpi/nueva/",umpi_views.aplicacion_crear,name="umpi_crear"),
+    path("p2p/umpi/<int:pk>/",umpi_views.aplicacion_detalle,name="umpi_detalle"),
+    path("p2p/umpi/<int:pk>/aplicar/",umpi_views.aplicacion_aplicar,name="umpi_aplicar"),
+    path("p2p/umpi/<int:pk>/anular/",umpi_views.aplicacion_anular,name="umpi_anular"),
+    path("p2p/umpi/lineas/<int:pk>/revertir/",umpi_views.linea_revertir,name="umpi_linea_revertir"),
     path("inabie/ordenes/generar/",inabie_views.generar,name="inabie_orden_generar"),
     path("inabie/ordenes/<int:pk>/",inabie_views.detalle,name="inabie_orden_detalle"),
     path("inabie/ordenes/<int:pk>/<str:accion>/",inabie_views.accion,name="inabie_orden_accion"),

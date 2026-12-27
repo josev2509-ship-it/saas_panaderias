@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% load l10n %}
+{% block extra_head %}{{ block.super }}<style>
+.umpi-lines{overflow-x:auto}.umpi-lines table{min-width:58rem}.umpi-lines input[type=number]{min-width:9rem}.umpi-actions{display:flex;gap:.75rem;flex-wrap:wrap;align-items:end}
+@media(max-width:768px){
+.umpi-page{inline-size:calc(100vw - 2rem)!important;max-inline-size:100%!important;min-inline-size:0!important;padding:0;contain:inline-size}
+.umpi-page #umpi-form,.umpi-page .card form,.umpi-page .umpi-actions{display:flex!important;flex-direction:column;align-items:stretch;gap:1rem}
+.umpi-page #umpi-form>:is(label,section,button),.umpi-page select,.umpi-page .umpi-actions>*,
+.umpi-page .card form>*,.umpi-page .card{width:100%!important;min-width:0!important;box-sizing:border-box}
+.umpi-page h2{font-size:1.18rem;line-height:1.3;white-space:normal!important}
+.umpi-page .card{padding:.875rem!important}
+.umpi-page .umpi-lines{overflow-x:auto!important;contain:inline-size}
+.umpi-page .topbar,.umpi-page .ds-form,.umpi-page .card,.umpi-page .umpi-actions{
+  min-width:0;max-width:100%;grid-template-columns:minmax(0,1fr)!important;box-sizing:border-box;
+  overflow-wrap:anywhere;flex-wrap:wrap
+}
+.umpi-page .ds-form>*,.umpi-page select,.umpi-page input,.umpi-page button{
+  min-width:0!important;box-sizing:border-box;max-width:100%;white-space:normal
+}
+.umpi-page .ds-form>section.umpi-selection{contain:inline-size;grid-column:1!important}
+.umpi-lines{width:100%;overscroll-behavior-x:contain}
+.umpi-lines table{display:table!important;width:max-content!important;min-width:58rem!important}.umpi-lines thead{display:table-header-group!important}.umpi-lines tbody{display:table-row-group!important}.umpi-lines tr{display:table-row!important;width:auto!important;margin:0!important;border:0!important}.umpi-lines th,.umpi-lines td{display:table-cell!important;width:auto!important}.umpi-lines td:before{display:none!important}}
+</style>{% endblock %}
+{% block content %}
+<main class="app-page umpi-page">
+  <header class="topbar"><div><h1>Nueva propuesta UMPI</h1><p>Guardar la propuesta no modifica CxP, CxC ni contabilidad.</p></div><a class="btn btn-light" href="{% url 'compras:umpi_lista' %}">Volver</a></header>
+  <section class="card"><h2>Buscar facturas del proveedor</h2><form method="get" class="ds-form"><label>Proveedor ID<input name="proveedor" type="number" min="1" value="{{ filtros.proveedor|default:'' }}"></label><label>Factura, NCF o proveedor<input name="q" value="{{ filtros.q|default:'' }}"></label><button class="btn btn-light">Buscar</button></form></section>
+  <form method="post" class="ds-form" id="umpi-form" novalidate>{% csrf_token %}
+    {{ form.non_field_errors }}{{ form.clave_idempotencia.errors }}{{ form.clave_idempotencia }}
+    {% for field in form.visible_fields %}<label>{{ field.label }}{{ field }}{% for error in field.errors %}<span class="errorlist">{{ error }}</span>{% endfor %}</label>{% endfor %}
+    <section class="card umpi-selection" style="grid-column:1/-1"><div class="umpi-actions"><div><h2>Facturas UMPI disponibles</h2><p>Seleccione una o varias y escriba el importe parcial que desea proponer.</p><strong>Total propuesto: <span data-umpi-total>0.00</span></strong></div><button class="btn btn-light" type="button" data-select-all>Seleccionar todas</button><button class="btn btn-light" type="button" data-clear-all>Desmarcar todas</button></div>
+      <div class="umpi-lines" role="region" aria-label="Facturas UMPI seleccionables" tabindex="0"><table><thead><tr><th>Elegir</th><th>Proveedor</th><th>Factura / NCF</th><th>Moneda</th><th>Original</th><th>Saldo preliminar</th><th>Importe propuesto</th><th>Saldo resultante</th></tr></thead><tbody>
+      {% for cuenta in pagina_cxp %}<tr data-cxp-row data-saldo="{{ cuenta.saldo|unlocalize }}"><td><input type="checkbox" name="cuenta_pagar_id" value="{{ cuenta.pk }}" aria-label="Seleccionar factura {{ cuenta.factura.numero }}"></td><td>{{ cuenta.proveedor.razon_social }}</td><td>{{ cuenta.factura.numero }}{% if cuenta.factura.ncf %}<br><small>{{ cuenta.factura.ncf }}</small>{% endif %}</td><td>{{ cuenta.moneda.moneda.codigo }}</td><td>{{ cuenta.monto_original|floatformat:2 }}</td><td>{{ cuenta.saldo|floatformat:2 }}</td><td><input name="monto_{{ cuenta.pk }}" type="number" min="0.01" max="{{ cuenta.saldo|unlocalize }}" step="0.01" disabled></td><td data-result>{{ cuenta.saldo|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="8">No hay CxP disponibles con estos filtros. Una factura sin CxP canónica no puede aplicarse.</td></tr>{% endfor %}
+      </tbody></table></div>{% include "components/pagination.html" with page=pagina_cxp %}
+    </section>
+    <button class="btn btn-primary" type="submit">Guardar propuesta sin aplicar</button>
+  </form>
+</main>
+<script>
+const updateUmpiTotal=()=>{let total=0;document.querySelectorAll("[data-cxp-row]").forEach(row=>{if(row.querySelector("[type=checkbox]").checked)total+=Number(row.querySelector("[type=number]").value||0)});document.querySelector("[data-umpi-total]").textContent=total.toFixed(2)};
+document.querySelectorAll("[data-cxp-row]").forEach(row=>{const check=row.querySelector("[type=checkbox]");const amount=row.querySelector("[type=number]");const result=row.querySelector("[data-result]");const saldo=Number(row.dataset.saldo);const sync=()=>{amount.disabled=!check.checked;amount.required=check.checked;if(!check.checked)amount.value="";result.textContent=(saldo-Number(amount.value||0)).toFixed(2);updateUmpiTotal()};check.addEventListener("change",sync);amount.addEventListener("input",sync);sync()});
+document.querySelector("[data-select-all]")?.addEventListener("click",()=>document.querySelectorAll("[data-cxp-row] [type=checkbox]").forEach(x=>{x.checked=true;x.dispatchEvent(new Event("change"))}));
+document.querySelector("[data-clear-all]")?.addEventListener("click",()=>document.querySelectorAll("[data-cxp-row] [type=checkbox]").forEach(x=>{x.checked=false;x.dispatchEvent(new Event("change"))}));
+</script>
+{% endblock %}

@@ -11,6 +11,7 @@
     {% endif %}
     {% if perms.contabilidad.view_cuentaporpagarenterprise %}<a href="{% url 'core:enterprise_cxp' %}">Cuentas por pagar</a>{% endif %}
     {% if empresa.modulo_compras and perms.contabilidad.view_ordenpago %}<a href="{% url 'compras:p2p_recurso_lista' 'pagos' %}">Pagos</a>{% endif %}
+    {% if empresa.modulo_compras and perms.contabilidad.view_compensacionp2p %}<a href="{% url 'compras:umpi_lista' %}">Aplicaciones UMPI</a>{% endif %}
   </nav>
   <header class="p8-heading"><div><small>{{ empresa.nombre }} · {% block area %}Compras{% endblock %}</small>
     <h1>{% block nombre %}{% endblock %}</h1><p>{% block descripcion %}{% endblock %}</p></div>
