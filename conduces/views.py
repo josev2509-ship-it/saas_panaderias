@@ -344,7 +344,9 @@ def clasificar_categoria_factura(producto):
 @login_required(login_url="login_usuario")
 @suscripcion_requerida
 def inicio(request):
-    empresa = obtener_empresa(request)
+    from .tenant_context import empresa_y_admin_para_plantilla
+
+    empresa, admin = empresa_y_admin_para_plantilla(request)
     if not empresa:
         messages.error(request, "Debe configurar su empresa antes de continuar.")
         return redirect("login_usuario")
@@ -453,6 +455,8 @@ def inicio(request):
         "production": [float(money(produccion["planificada"])), float(money(produccion["realizada"]))],
         "aging": [float(money(cxc["corriente"])), float(money(cxc["vencida"])), float(money(cxp["corriente"])), float(money(cxp["vencida"]))],
     }
+    # Pasar la resolución de este panel a su render, nunca a otra autorización.
+    request._contexto_portada = (empresa, admin)
     return render(request, "inicio.html", {
         "empresa": empresa, "greeting": greeting, "today": hoy,
         "orders_today": pedidos["hoy"], "pending_deliveries": entregas["pendientes"],

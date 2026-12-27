@@ -1,24 +1,79 @@
 (() => {
   const body = document.body;
-  const openNav = () => { body.classList.add("ds-nav-open"); document.querySelector(".ds-sidebar-close")?.focus(); };
-  const closeNav = () => { body.classList.remove("ds-nav-open"); document.querySelector(".ds-menu-toggle")?.focus(); };
-  document.querySelector(".ds-menu-toggle")?.addEventListener("click", openNav);
-  document.querySelector(".ds-sidebar-close")?.addEventListener("click", closeNav);
-  document.querySelector(".ds-sidebar-overlay")?.addEventListener("click", closeNav);
-  document.addEventListener("keydown", e => { if (e.key === "Escape") { closeNav(); document.querySelectorAll(".ds-modal:not([hidden])").forEach(x => x.hidden = true); } });
-  body.classList.toggle("ds-sidebar-collapsed", localStorage.getItem("sastre-sidebar-collapsed") === "true");
-  document.querySelector(".ds-collapse-toggle")?.addEventListener("click", () => {
-    body.classList.toggle("ds-sidebar-collapsed");
-    localStorage.setItem("sastre-sidebar-collapsed", String(body.classList.contains("ds-sidebar-collapsed")));
+  const panel = document.getElementById("app-sidebar");
+  const toggle = document.querySelector(".ds-menu-toggle");
+  const close = panel?.querySelector(".ds-sidebar-close");
+  const overlay = document.querySelector(".ds-sidebar-overlay");
+  const mobile = window.matchMedia("(max-width:768px)");
+  if (panel && toggle && close) {
+    const background = [...body.children].filter(node =>
+      node !== panel && node !== overlay && !node.matches("script,style,link,[inert]"));
+    const setNav = (open, focus = true) => {
+      const modal = open && mobile.matches;
+      body.classList.toggle("ds-nav-open", open);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.setAttribute("aria-label", open ? "Cerrar menú" : "Abrir menú");
+      panel.inert = !open;
+      panel.setAttribute("role", modal ? "dialog" : "navigation");
+      if (modal) panel.setAttribute("aria-modal", "true");
+      else panel.removeAttribute("aria-modal");
+      background.forEach(node => node.inert = modal);
+      if (focus) (open ? close : toggle).focus({preventScroll:true});
+    };
+    setNav(false, false);
+    toggle.addEventListener("click", () => setNav(panel.inert));
+    close.addEventListener("click", () => setNav(false));
+    overlay?.addEventListener("click", () => setNav(false));
+    mobile.addEventListener("change", () => setNav(false, panel.contains(document.activeElement)));
+    window.addEventListener("pageshow", event => {
+      if (event.persisted) setNav(false, panel.contains(document.activeElement));
+    });
+    panel.addEventListener("keydown", event => {
+      if (!mobile.matches || event.key !== "Tab") return;
+      const items = [...panel.querySelectorAll("button, a[href], summary, input, [tabindex]")]
+        .filter(item => item.tabIndex >= 0 && item.getClientRects().length && !item.disabled);
+      const first = items[0], last = items.at(-1);
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    });
+    // Aguardar validaciones de salida. No interceptar descargas ni otras pestañas.
+    panel.addEventListener("click", event => {
+      const link = event.target.closest("a[href]");
+      if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")
+          || event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const url = new URL(link.href);
+      if (url.origin !== location.origin) return;
+      setTimeout(() => {
+        if (event.defaultPrevented) return;
+        setNav(false, false);
+        const anchor = url.hash && document.getElementById(url.hash.slice(1));
+        (anchor || document.getElementById("contenido-principal"))?.focus({preventScroll:true});
+      }, 0);
+    });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (panel && !panel.inert) {
+      close.click();
+      return;
+    }
+    document.querySelectorAll(".ds-modal:not([hidden])").forEach(x => x.hidden = true);
   });
-  document.querySelectorAll(".app-menu a").forEach(link => {
-    if (link.pathname === window.location.pathname) link.setAttribute("aria-current", "page");
-  });
+  const links = [...document.querySelectorAll(".app-menu a")];
+  const current = links.find(link => link.pathname === location.pathname) ||
+    links.filter(link => link.pathname !== "/" && location.pathname.startsWith(link.pathname))
+      .sort((a, b) => b.pathname.length - a.pathname.length)[0];
+  current?.setAttribute("aria-current", current.pathname === location.pathname ? "page" : "location");
   document.querySelectorAll(".ds-nav-group").forEach((group, index) => {
     const key = `sastre-nav-${group.dataset.group || index}`;
-    const hasActive = Boolean(group.querySelector('[aria-current="page"]'));
-    group.open = hasActive || localStorage.getItem(key) === "open";
-    group.addEventListener("toggle", () => localStorage.setItem(key, group.open ? "open" : "closed"));
+    const hasActive = Boolean(group.querySelector('[aria-current]'));
+    try { group.open = hasActive || localStorage.getItem(key) === "open"; }
+    catch { group.open = hasActive; }
+    group.addEventListener("toggle", () => {
+      try { localStorage.setItem(key, group.open ? "open" : "closed"); } catch { /* almacenamiento opcional */ }
+    });
   });
   document.querySelector("[data-menu-search]")?.addEventListener("input", event => {
     const query = event.target.value.trim().toLocaleLowerCase("es");

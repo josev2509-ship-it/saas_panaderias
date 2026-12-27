@@ -75,7 +75,12 @@ class FullProgramInteractionQATests(TestCase):
             parser = InteractiveInventoryParser()
             parser.feed(response.content.decode(response.charset or "utf-8"))
             for href in parser.links:
-                path = urlsplit(href).path
+                # Resolver únicamente rutas locales. Los enlaces regulatorios HTTPS
+                # externos no son rutas del proyecto, aunque su path empiece con /.
+                destino = urlsplit(href)
+                if destino.netloc and destino.netloc != response.wsgi_request.get_host():
+                    continue
+                path = destino.path
                 if not path or not path.startswith("/") or path.startswith(("/static/", "/media/")):
                     continue
                 key = (page, path)
