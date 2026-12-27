@@ -143,7 +143,11 @@ def decidir_retencion(*,context,retencion_id,decision,motivo=""):
 @transaction.atomic
 def aplicar_retencion_aprobada(*,context,retencion_id):
     from contabilidad.api import contabilizar_retencion_proveedor
-    ret=RetencionProveedor.objects.select_for_update().select_related("factura").get(pk=retencion_id,empresa=context.empresa)
+    # Bloquear ambas filas por INNER JOIN: la factura es opcional en el modelo,
+    # pero indispensable para esta operación sobre la obligación del proveedor.
+    ret = RetencionProveedor.objects.select_for_update().select_related("factura").get(
+        pk=retencion_id, empresa=context.empresa, factura__empresa=context.empresa,
+    )
     if ret.estado=="APLICADA":return ret
     if ret.estado!="APROBADA":raise ValidationError("La retención requiere aprobación.")
     cuenta=CuentaPorPagarEnterprise.objects.select_for_update().get(empresa=context.empresa,factura=ret.factura)
