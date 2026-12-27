@@ -12,12 +12,13 @@ from django.utils import timezone
 
 from catalogos.models import Moneda, MonedaEmpresa
 from conduces.models import Empresa
+from contabilidad.models import AsientoContable, DiarioContable, PeriodoContable
 from core.application.operation_context import OperationContext
 from rrhh.models import CentroTrabajo, Departamento, Empleado, Puesto
 from tesoreria.models import CuentaBancariaEmpresa, MovimientoTesoreria
 
 from .models import ObligacionPagoNomina, PagoNomina, RegaliaPascual
-from .payment_services import register_payment
+from .payment_services import ensure_regalia_obligation, register_payment, reverse_payment
 
 
 class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
@@ -108,6 +109,88 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(len({value for kind, value in results if kind == "ok"}), 1)
         self.assertEqual(PagoNomina.objects.filter(empresa=self.company).count(), 1)
         self.assertEqual(MovimientoTesoreria.objects.filter(empresa=self.company).count(), 1)
+
+    def test_same_bank_egress_cannot_be_exhausted_twice_by_two_obligations(self):
+        movement = MovimientoTesoreria.objects.create(
+            empresa=self.company, cuenta=self.bank, tipo="EGRESO", fecha=date(2026, 12, 20),
+            monto=Decimal("900.00"), referencia="BANCO:LOTE-LOCAL",
+        )
+        period = PeriodoContable.objects.create(
+            empresa=self.company, anio=2026, mes=12, fecha_inicio=date(2026, 12, 1),
+            fecha_fin=date(2026, 12, 31), estado="ABIERTO", creado_por=self.user,
+        )
+        diary = DiarioContable.objects.create(
+            empresa=self.company, codigo="GENERAL", nombre="General", activo=True, creado_por=self.user
+        )
+        AsientoContable.objects.create(
+            empresa=self.company, numero="PG-EGRESO", periodo=period, diario=diary,
+            fecha=movement.fecha, concepto="Lote sintético", moneda=self.currency,
+            estado="CONTABILIZADO", origen_tipo="MOVIMIENTO_TESORERIA", origen_id=str(movement.pk),
+            clave_idempotencia="pg-existing", total_debito=movement.monto, total_credito=movement.monto,
+            creado_por=self.user,
+        )
+        annual = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.obligation.empleado, anio=2025, monto=Decimal("1000.00"),
+            estado="PENDIENTE_PAGO", total_reconocido=Decimal("1000.00"), aprobado_por=self.user,
+            aprobado_en=timezone.now(),
+        )
+        other = ObligacionPagoNomina.objects.create(
+            empresa=self.company, empleado=annual.empleado, origen_tipo="REGALIA", regalia=annual,
+            moneda=self.currency, importe_reconocido=annual.monto,
+            reconocida_por=self.user, reconocida_en=timezone.now(), snapshot={"origen": "REGALIA"},
+        )
+        def associate(index):
+            return register_payment(
+                context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
+                obligation=(self.obligation, other)[index], amount="600", date=movement.fecha,
+                method="MOVIMIENTO_EXISTENTE", idempotency_key=f"part-{index}", existing_movement=movement,
+            ).pk
+
+        results = self._parallel(associate)
+        self.assertEqual(sum(kind == "ok" for kind, _ in results), 1, results)
+        self.assertEqual(sum(isinstance(value, ValidationError) for _, value in results), 1, results)
+        self.assertEqual(PagoNomina.objects.get().monto, Decimal("600.00"))
+        self.assertEqual(MovimientoTesoreria.objects.count(), 1)
+        self.assertEqual(AsientoContable.objects.count(), 1)
+
+    def test_two_requests_create_one_annual_obligation(self):
+        annual = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.obligation.empleado, anio=2025, monto=Decimal("1000.00"),
+            estado="PENDIENTE_PAGO", total_reconocido=Decimal("1000.00"), aprobado_por=self.user,
+            aprobado_en=timezone.now(),
+        )
+
+        def create(_index):
+            return ensure_regalia_obligation(
+                context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
+                regalia=annual,
+            ).pk
+
+        results = self._parallel(create)
+        self.assertEqual([kind for kind, _ in results], ["ok", "ok"], results)
+        self.assertEqual(len({value for _, value in results}), 1)
+        self.assertEqual(ObligacionPagoNomina.objects.filter(regalia=annual).count(), 1)
+
+    @patch("nomina.payment_services.contabilizar_pago_nomina", return_value=SimpleNamespace(asiento_id=None))
+    def test_payment_and_reversal_share_one_locked_balance(self, _accounting):
+        # No se simula el saldo, el movimiento ni el bloqueo de la obligación.
+        pk = self._pay(0, amount="400", key=lambda _: "original")
+
+        def run(index):
+            if index:
+                return self._pay(index, amount="500", key=lambda _: "additional")
+            return reverse_payment(
+                context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
+                payment=PagoNomina.objects.get(pk=pk), reason="Compensación concurrente sintética",
+            ).pk
+
+        results = self._parallel(run)
+        self.assertEqual([kind for kind, _ in results], ["ok", "ok"], results)
+        self.obligation.refresh_from_db()
+        self.bank.refresh_from_db()
+        self.assertEqual(self.obligation.importe_pagado, Decimal("500.00"))
+        self.assertEqual(self.obligation.regalia.total_pagado, Decimal("500.00"))
+        self.assertEqual(self.bank.saldo, Decimal("9500.00"))
 
     @patch("nomina.payment_services.contabilizar_pago_nomina", side_effect=RuntimeError("fallo contable sintético"))
     def test_accounting_failure_rolls_back_payment_movement_and_balance(self, _accounting):

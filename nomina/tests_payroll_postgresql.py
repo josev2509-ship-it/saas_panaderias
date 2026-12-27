@@ -6,8 +6,10 @@ from unittest import SkipTest
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission
 from django.db import connection, connections
 from django.test import TransactionTestCase
+from django.urls import reverse
 
 from conduces.models import Empresa
 from rrhh.models import CentroTrabajo, Departamento, Empleado, Puesto
@@ -162,6 +164,46 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
             totals = list(executor.map(run, (0, 1)))
         self.assertEqual(sorted(totals), [Decimal("0.00"), Decimal("30.00")])
         self.assertEqual(CuotaPrestamoEmpleado.objects.filter(prestamo=loan).count(), 1)
+
+    @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 8, 30))
+    def test_approval_racing_adoption_freezes_a_single_version_or_requires_recalculation(self, _localdate):
+        payroll = process_payroll(empresa=self.company, periodo=self.periods[1])
+        frozen = payroll.snapshot_reglas
+        consultation = ConsultaParametroOficial.objects.create(
+            empresa=self.company, iniciada_por=self.user, estado="OK", version_base=frozen["version"],
+        )
+        proposal = PropuestaParametroOficial.objects.create(
+            consulta=consultation, fuente="TSS", documento="Fixture PG", vigente_desde=date(2026, 8, 31),
+            fuente_url="https://www.tss.gob.do/preguntas-frecuentes/", payload={"tope_sfs": "233000.00"},
+            contenido_hash=content_hash({"tope_sfs": "233000.00"}), evidencia_hash="c" * 64, estado="PENDIENTE",
+        )
+        self.user.user_permissions.add(Permission.objects.get(
+            content_type__app_label="nomina", codename="change_nomina"
+        ))
+        self.client.force_login(self.user)
+        url = reverse("nomina:estado", args=[payroll.pk])
+        barrier = Barrier(2)
+
+        def run(index):
+            connections.close_all()
+            try:
+                barrier.wait(timeout=15)
+                if index:
+                    return apply_official_update(empresa=self.company, consultation=consultation, usuario=self.user).pk
+                return self.client.post(url, {"estado": "APROBADA"}).status_code
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            status, updated = list(executor.map(run, (0, 1)))
+        payroll.refresh_from_db()
+        proposal.refresh_from_db()
+        self.assertEqual(proposal.parametro_aplicado_id, updated)
+        self.assertNotEqual(frozen["id"], updated)
+        self.assertEqual(payroll.snapshot_reglas, frozen)
+        self.assertIn((status, payroll.estado), {(302, "APROBADA"), (409, "CALCULADA")})
+        if status == 409:
+            self.assertContains(self.client.post(url, {"estado": "APROBADA"}), "Recalcule", status_code=409)
 
     @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 8, 30))
     def test_same_official_proposal_is_adopted_once_concurrently(self, _localdate):
