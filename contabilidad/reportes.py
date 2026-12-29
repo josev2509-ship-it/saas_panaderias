@@ -50,8 +50,25 @@ def saldos(*,empresa,desde=None,hasta=None,moneda=None,centro=None,proyecto=None
  return list(qs.values("cuenta__codigo","cuenta__nombre","cuenta__tipo").annotate(debito=Sum("debito"),credito=Sum("credito")).order_by("cuenta__codigo"))
 def estado_resultados(**filtros):
  rows=saldos(**filtros);ing=sum((x["credito"]-x["debito"] for x in rows if x["cuenta__tipo"]=="INGRESO"),Decimal(0));gasto=sum((x["debito"]-x["credito"] for x in rows if x["cuenta__tipo"] in {"GASTO","COSTO"}),Decimal(0));return {"ingresos":str(ing),"gastos":str(gasto),"resultado":str(ing-gasto)}
+def _resultado(filas):
+    return sum(
+        (r["credito"] - r["debito"] for r in filas if r["cuenta__tipo"] in ("INGRESO", "GASTO", "COSTO")),
+        Decimal(0),
+    )
+
+
 def balance_general(**filtros):
- rows=saldos(**filtros);tot={t:Decimal(0) for t in ("ACTIVO","PASIVO","PATRIMONIO")}
- for x in rows:
-  if x["cuenta__tipo"] in tot:tot[x["cuenta__tipo"]]+=x["debito"]-x["credito"] if x["cuenta__tipo"]=="ACTIVO" else x["credito"]-x["debito"]
- return {k.lower():str(v) for k,v in tot.items()}
+    """Muestra también el resultado no traspasado, sin generar un asiento de cierre."""
+    filas = saldos(**filtros)
+    totales = {t: Decimal(0) for t in ("activo", "pasivo", "patrimonio")}
+    for fila in filas:
+        tipo = fila["cuenta__tipo"].lower()
+        if tipo in totales:
+            saldo = fila["debito"] - fila["credito"]
+            totales[tipo] += saldo if tipo == "activo" else -saldo
+    # Mantener la clave histórica de las cuentas patrimoniales, sin sumar
+    # dos veces importes ya cerrados contra cuentas de resultados.
+    totales["resultado"] = _resultado(filas)
+    totales["patrimonio_total"] = totales["patrimonio"] + totales["resultado"]
+    totales["diferencia"] = totales["activo"] - totales["pasivo"] - totales["patrimonio_total"]
+    return {key: str(value) for key, value in totales.items()}

@@ -47,6 +47,19 @@ class FinancialServiceTest(TestCase):
         self.assertEqual(self.periodo.estado, "ABIERTO")
         self.assertTrue(EventoDominio.objects.filter(empresa=self.empresa, tipo_evento="PeriodoCerrado").exists())
 
+    def test_balance_incluye_resultado_abierto_y_no_simula_cierre(self):
+        from contabilidad.reportes import balance_general
+        original = self.asiento()
+        filtros = dict(empresa=self.empresa, moneda=self.moneda, hasta=date.today())
+        result = balance_general(**filtros)
+        self.assertEqual(Decimal(result["activo"]), Decimal("100"))
+        self.assertEqual(Decimal(result["patrimonio"]), 0)
+        self.assertEqual(Decimal(result["resultado"]), Decimal("100"))
+        self.assertEqual(Decimal(result["patrimonio_total"]), Decimal("100"))
+        self.assertEqual(Decimal(result["diferencia"]), 0)
+        revertir_asiento(context=self.context, asiento=original, motivo="Contrapartida al corte de prueba")
+        self.assertEqual(Decimal(balance_general(**filtros)["patrimonio_total"]), 0)
+
     def test_reversion_balanceada_e_idempotente(self):
         asiento = self.asiento()
         reversa = revertir_asiento(context=self.context, asiento=asiento, motivo="Corrección")
