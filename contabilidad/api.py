@@ -148,6 +148,23 @@ def contabilizar(*, context, origen_tipo, origen_id, concepto, lineas, fecha=Non
     return asiento
 
 
+def _codigo_credito(regla, origen):
+    """Seleccionar el activo del egreso, no el medio indicado en un formulario."""
+    config = regla.configuracion
+    if regla.evento not in {"PAGO_NOMINA", "PAGO_REGALIA"} or "credito_por_medio" not in config:
+        return config["credito"]
+
+    opciones = config["credito_por_medio"]
+    caja, banco = bool(origen.caja_id), bool(origen.cuenta_id)
+    if caja == banco or not isinstance(opciones, dict):
+        raise ConfiguracionContableError("Debe existir un único origen de fondos y un mapa de créditos.")
+    medio = "CAJA" if caja else "BANCO"
+    codigo = opciones.get(medio)
+    if not isinstance(codigo, str) or not codigo.strip():
+        raise ConfiguracionContableError(f"Falta la cuenta de {medio} en {regla.evento}.")
+    return codigo.strip()
+
+
 def _regla(context, evento, obj, monto, concepto, *, simular=False):
     _validar_origen(context, obj)
     reglas = ReglaContabilizacion.objects.filter(empresa=context.empresa, evento=evento, activa=True).order_by("-version")
@@ -160,7 +177,7 @@ def _regla(context, evento, obj, monto, concepto, *, simular=False):
     regla = candidatas[0]
     try:
         debito = CuentaContable.objects.get(empresa=context.empresa, codigo=regla.configuracion["debito"], activa=True)
-        credito = CuentaContable.objects.get(empresa=context.empresa, codigo=regla.configuracion["credito"], activa=True)
+        credito = CuentaContable.objects.get(empresa=context.empresa, codigo=_codigo_credito(regla, obj), activa=True)
     except (KeyError, CuentaContable.DoesNotExist) as exc:
         raise ConfiguracionContableError(f"Configuración contable incompleta para {evento}.") from exc
     dimensiones = getattr(obj, "dimensiones", {}) or {}
