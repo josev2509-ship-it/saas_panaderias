@@ -8,10 +8,12 @@
     <div class="topbar">
         <div>
             <h1>Gestión de facturación</h1>
+            {% if request.piloto_consulta %}<p>Consulta del histórico de facturas de tu empresa.</p>{% else %}
             <p>Genera facturas, administra productos, NCF físicos y comprobantes electrónicos.</p>
+            {% endif %}
         </div>
 
-        <a href="{% url 'inicio' %}" class="btn btn-light">Volver al inicio</a>
+        {% if not request.piloto_consulta %}<a href="{% url 'inicio' %}" class="btn btn-light">Volver al inicio</a>{% endif %}
     </div>
 
     {% if messages %}
@@ -48,6 +50,7 @@
         </div>
     </section>
 
+    {% if not request.piloto_consulta %}
     <section class="card">
         <div class="section-header">
             <h3>Crear factura</h3>
@@ -385,6 +388,7 @@
         </div>
     </section>
 
+    {% endif %}
     <section class="table-card">
         <div class="section-header">
             <h3>Facturas generadas</h3>
@@ -444,6 +448,7 @@
 
                         <td>
                             <div class="row-actions">
+                                {% if request.piloto_consulta %}Solo consulta{% else %}
                                 <a href="{% url 'pdf_factura' factura.id %}" class="btn btn-small">PDF</a>
                                 <a href="{% url 'editar_factura' factura.id %}" class="btn btn-small btn-secondary">Editar</a>
 
@@ -465,6 +470,7 @@
                                     {% csrf_token %}
                                     <button type="submit" class="btn btn-small btn-danger">Eliminar</button>
                                 </form>
+                                {% endif %}
                             </div>
                         </td>
                     </tr>

@@ -80,6 +80,9 @@ INSTALLED_APPS = [
     "workflow.apps.WorkflowConfig",
 ]
 
+# Vacío por defecto. Identificadores locales: usuario:empresa SaaS:empresa operativa.
+SASTRE_PILOTO_CONSULTA = os.environ.get("SASTRE_PILOTO_CONSULTA", "").strip()
+
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
@@ -87,6 +90,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "conduces.piloto_consulta.PilotoConsultaMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "conduces.support_middleware.SoporteSastreMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",

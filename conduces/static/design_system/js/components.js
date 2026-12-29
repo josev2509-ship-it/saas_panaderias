@@ -86,19 +86,21 @@
       window.location.assign(`/core/buscar/?q=${encodeURIComponent(event.target.value.trim())}`);
     }
   });
-  const favoriteButton = document.createElement("button");
-  favoriteButton.type = "button"; favoriteButton.className = "ds-favorite-fab";
-  favoriteButton.title = "Agregar o quitar esta pantalla de favoritos";
-  favoriteButton.setAttribute("aria-label", favoriteButton.title); favoriteButton.textContent = "☆ Favorito";
-  document.querySelector(".ds-main")?.prepend(favoriteButton);
-  favoriteButton.addEventListener("click", async () => {
-    const csrf = document.cookie.split("; ").find(x => x.startsWith("csrftoken="))?.split("=")[1];
-    const data = new URLSearchParams({url: location.pathname, etiqueta: document.title, tipo: "pantalla"});
-    const response = await fetch("/core/favoritos/toggle/", {method:"POST", headers:{"X-CSRFToken":csrf || "", "X-Requested-With":"XMLHttpRequest"}, body:data});
-    if (!response.ok) return;
-    const state = await response.json(); favoriteButton.textContent = state.favorite ? "★ Favorito" : "☆ Favorito";
-    favoriteButton.setAttribute("aria-pressed", String(state.favorite));
-  });
+  if (!document.querySelector("[data-piloto-consulta]")) {
+    const favoriteButton = document.createElement("button");
+    favoriteButton.type = "button"; favoriteButton.className = "ds-favorite-fab";
+    favoriteButton.title = "Agregar o quitar esta pantalla de favoritos";
+    favoriteButton.setAttribute("aria-label", favoriteButton.title); favoriteButton.textContent = "☆ Favorito";
+    document.querySelector(".ds-main")?.prepend(favoriteButton);
+    favoriteButton.addEventListener("click", async () => {
+      const csrf = document.cookie.split("; ").find(x => x.startsWith("csrftoken="))?.split("=")[1];
+      const data = new URLSearchParams({url: location.pathname, etiqueta: document.title, tipo: "pantalla"});
+      const response = await fetch("/core/favoritos/toggle/", {method:"POST", headers:{"X-CSRFToken":csrf || "", "X-Requested-With":"XMLHttpRequest"}, body:data});
+      if (!response.ok) return;
+      const state = await response.json(); favoriteButton.textContent = state.favorite ? "★ Favorito" : "☆ Favorito";
+      favoriteButton.setAttribute("aria-pressed", String(state.favorite));
+    });
+  }
   const uxScope = [document.querySelector(".ds-user")?.dataset.userId, document.querySelector(".ds-company")?.dataset.companyId, location.pathname].join("|");
   document.querySelectorAll("table").forEach((table, tableIndex) => {
     table.classList.add("ds-enterprise-table"); table.parentElement?.classList.add("ds-enterprise-table-wrap");

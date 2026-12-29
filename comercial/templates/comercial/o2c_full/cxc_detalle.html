@@ -15,19 +15,23 @@
 {% endblock %}
 {% block content %}
 <main class="app-page financial-detail-page">
-  <header class="topbar"><div><h1>CxC · {{ cuenta.numero_documento }}</h1><p>{{ cuenta.cliente.nombre_comercial|default:cuenta.cliente_nombre }} · {{ cuenta.origen }} · {{ cuenta.get_estado_display }}</p></div>{% if cuenta.factura_id %}<a class="btn btn-light" href="{% url 'comercial:factura_financiera' cuenta.factura_id %}">Detalle de factura</a>{% elif cuenta.factura_historica_id %}<a class="btn btn-light" href="{% url 'pdf_factura' cuenta.factura_historica_id %}" target="_blank">Ver factura histórica</a>{% endif %}</header>
+  <header class="topbar"><div><h1>CxC · {{ cuenta.numero_documento }}</h1><p>{{ cuenta.cliente.nombre_comercial|default:cuenta.cliente_nombre }} · {{ cuenta.origen }} · {{ cuenta.get_estado_display }}</p></div>{% if cuenta.factura_id %}<a class="btn btn-light" href="{% url 'comercial:factura_financiera' cuenta.factura_id %}">Detalle de factura</a>{% elif cuenta.factura_historica_id and not request.piloto_consulta %}<a class="btn btn-light" href="{% url 'pdf_factura' cuenta.factura_historica_id %}" target="_blank">Ver factura histórica</a>{% endif %}</header>
 
   {% include "comercial/o2c_full/_financial_summary.html" %}
 
+  {% if not request.piloto_consulta %}
   {% if puede_umpi and cuenta.saldo > 0 %}<section class="card"><a class="btn btn-light" href="{% url 'compras:umpi_crear' %}?cuenta_cobrar={{ cuenta.pk }}">Proponer aplicación de facturas de proveedores</a></section>{% endif %}
   {% include "comercial/o2c_full/_umpi_section.html" %}
+  {% endif %}
 
   {% if cuenta.requiere_revision %}<section class="card"><strong>Requiere revisión</strong><p>{{ cuenta.observacion_revision }}</p></section>{% endif %}
   {% if cuenta.factura_historica_id %}<section class="card"><p>Las notas de crédito y débito permanecen bloqueadas para facturas tradicionales. La ficha conserva el origen histórico sin convertirlo a FacturaVenta.</p></section>{% endif %}
 
+  {% if not request.piloto_consulta %}
   {% include "comercial/o2c_full/_factoring_section.html" %}
 
   {% if puede_cobrar and cuenta.saldo > 0 %}<section class="card"><h2>Registrar cobro</h2><form method="post" action="{% url 'comercial:o2c_cobrar' cuenta.pk %}" class="ds-form">{% csrf_token %}<label>Monto<input name="monto" type="number" min="0.01" max="{{ cuenta.saldo }}" step="0.01" required></label><label>Método<select name="metodo"><option>TRANSFERENCIA</option><option>DEPOSITO</option><option>CHEQUE</option><option>EFECTIVO</option><option>COMPENSACION</option></select></label><label>Referencia<input name="referencia" maxlength="100"></label><button class="btn btn-primary">Registrar y aplicar</button></form></section>{% endif %}
+  {% endif %}
 
   {% include "comercial/o2c_full/_financial_history.html" %}
 </main>
