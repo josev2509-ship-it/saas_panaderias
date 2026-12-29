@@ -99,6 +99,15 @@ def importar_csv(*, empresa, cuenta, contenido, usuario=None, mapeo=None, confir
     return importar_extracto(context=OperationContext(empresa=empresa, usuario=usuario), cuenta=cuenta, contenido=contenido, nombre_archivo="extracto.csv", mapeo=mapeo, confirmar=confirmar)
 
 
+def _importe_bancario(movimiento):
+    # El extracto usa crédito menos débito; tesorería guarda el importe positivo.
+    if movimiento.tipo == "INGRESO":
+        return movimiento.monto
+    if movimiento.tipo == "EGRESO":
+        return -movimiento.monto
+    return None
+
+
 @transaction.atomic
 def sugerir_coincidencias(*, context, importacion, tolerancia_dias=3):
     importacion = ImportacionExtractoBancario.objects.get(pk=importacion.pk, empresa=context.empresa)
@@ -110,7 +119,7 @@ def sugerir_coincidencias(*, context, importacion, tolerancia_dias=3):
     hasta = max(x.fecha for x in lineas) + timedelta(days=tolerancia_dias)
     movimientos = list(MovimientoTesoreria.objects.filter(empresa=context.empresa, cuenta=importacion.cuenta, conciliado=False, fecha__range=(desde, hasta)).order_by("fecha", "pk"))
     for linea in lineas:
-        candidatos = [x for x in movimientos if x.monto == abs(linea.monto) and abs((x.fecha-linea.fecha).days) <= tolerancia_dias]
+        candidatos = [x for x in movimientos if _importe_bancario(x) == linea.monto and abs((x.fecha-linea.fecha).days) <= tolerancia_dias]
         exacto = next((x for x in candidatos if linea.referencia and x.referencia == linea.referencia), None)
         elegido = exacto or (candidatos[0] if candidatos else None)
         if elegido:
@@ -120,7 +129,7 @@ def sugerir_coincidencias(*, context, importacion, tolerancia_dias=3):
 def detectar_ambiguedades(*,context,importacion,tolerancia_dias=3):
     importacion=ImportacionExtractoBancario.objects.get(pk=importacion.pk,empresa=context.empresa);resultado=[]
     for linea in importacion.lineas.filter(estado="PENDIENTE"):
-        candidatos=list(MovimientoTesoreria.objects.filter(empresa=context.empresa,cuenta=importacion.cuenta,conciliado=False,fecha__range=(linea.fecha-timedelta(days=tolerancia_dias),linea.fecha+timedelta(days=tolerancia_dias)),monto=abs(linea.monto)).order_by("fecha","pk"))
+        candidatos=list(MovimientoTesoreria.objects.filter(empresa=context.empresa,cuenta=importacion.cuenta,conciliado=False,fecha__range=(linea.fecha-timedelta(days=tolerancia_dias),linea.fecha+timedelta(days=tolerancia_dias)),monto=abs(linea.monto),tipo="INGRESO" if linea.monto > 0 else "EGRESO").order_by("fecha","pk"))
         if len(candidatos)>1:resultado.append({"linea_id":linea.pk,"candidatos":[{"movimiento_id":x.pk,"fecha":str(x.fecha),"monto":str(x.monto),"referencia":x.referencia} for x in candidatos],"tipo":"AMBIGUO"})
     return resultado
 
@@ -148,8 +157,8 @@ def conciliar_linea(*, context, conciliacion, linea_id, movimiento_id, tipo="MAN
     conciliacion = ConciliacionBancaria.objects.select_for_update().get(pk=conciliacion.pk, empresa=context.empresa, estado="BORRADOR")
     linea = LineaExtractoBancario.objects.select_for_update().get(pk=linea_id, importacion__empresa=context.empresa, importacion__cuenta=conciliacion.cuenta, estado="PENDIENTE")
     movimiento = MovimientoTesoreria.objects.select_for_update().get(pk=movimiento_id, empresa=context.empresa, cuenta=conciliacion.cuenta, conciliado=False)
-    if abs(linea.monto) != movimiento.monto:
-        raise ValidationError("Los importes no coinciden.")
+    if linea.monto != _importe_bancario(movimiento):
+        raise ValidationError("Los importes o el sentido del movimiento no coinciden.")
     LineaConciliacion.objects.create(conciliacion=conciliacion, movimiento=movimiento, descripcion=linea.descripcion, monto_banco=linea.monto, monto_libros=movimiento.monto if movimiento.tipo == "INGRESO" else -movimiento.monto, coincide=True)
     linea.movimiento, linea.estado, linea.tipo_coincidencia = movimiento, "CONCILIADA", tipo
     linea.save(update_fields=["movimiento", "estado", "tipo_coincidencia"])

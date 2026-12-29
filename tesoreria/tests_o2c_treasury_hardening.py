@@ -21,6 +21,21 @@ class TreasuryHardeningTest(TestCase):
  def ingreso(self,oid="1",monto=100,**kw):return registrar_ingreso(context=self.ctx,origen_tipo="COBRO_O2C",origen_id=oid,fecha=date(2026,8,3),monto=monto,referencia=f"R-{oid}",cuenta_id=kw.get("cuenta_id",self.bank.pk),caja_id=kw.get("caja_id"))
  def csv(self,ref="R-1",amount="100"):return f"fecha,descripcion,referencia,debito,credito,saldo\n2026-08-03,Cobro,{ref},0,{amount},{amount}\n"
  def imported(self,ref="R-1",amount="100"):return importar_extracto(context=self.ctx,cuenta=self.bank,contenido=self.csv(ref,amount),nombre_archivo=f"{ref}.csv",confirmar=True)
+ def test_extracto_ignora_ingresos_con_signo_opuesto_y_rechaza_enlace_directo(self):
+  from .services import detectar_ambiguedades
+  self.ingreso()
+  otro=self.ingreso(oid="2")
+  imp=importar_extracto(context=self.ctx,cuenta=self.bank,contenido=self.csv().replace(",0,100,",",100,0,"),nombre_archivo="egreso.csv",confirmar=True)
+  linea=imp.lineas.get()
+  self.assertEqual(linea.monto,-100)
+  self.assertEqual(sugerir_coincidencias(context=self.ctx,importacion=imp),[])
+  self.assertEqual(detectar_ambiguedades(context=self.ctx,importacion=imp),[])
+  con=ConciliacionBancaria.objects.create(empresa=self.e,cuenta=self.bank,desde=date(2026,8,1),hasta=date(2026,8,31),saldo_banco=100,saldo_libros=100)
+  with self.assertRaises(ValidationError):
+   conciliar_linea(context=self.ctx,conciliacion=con,linea_id=linea.pk,movimiento_id=otro.id)
+  linea.refresh_from_db()
+  self.assertEqual(linea.estado,"PENDIENTE")
+  self.assertFalse(MovimientoTesoreria.objects.get(pk=otro.id).conciliado)
  def test_01_movimiento_ingreso_valido(self):r=self.ingreso();self.assertEqual((r.tipo,r.monto),("INGRESO","100"))
  def test_02_movimiento_duplicado_idempotente(self):self.assertEqual(self.ingreso().id,self.ingreso().id);self.assertEqual(MovimientoTesoreria.objects.count(),1)
  def test_03_movimiento_cross_tenant(self):
