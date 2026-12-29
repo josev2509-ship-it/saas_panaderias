@@ -20,6 +20,7 @@ from tesoreria.api import registrar_egreso, revertir_egreso
 from tesoreria.models import Caja, ConciliacionBancaria, CuentaBancariaEmpresa, LineaConciliacion, LineaExtractoBancario, MovimientoTesoreria
 from tesoreria.services import conciliar_linea, desconciliar_linea
 
+from .cortes import cortes_regalia, validar_cobertura
 from .documents import payment_receipt_pdf, payslip_pdf
 from .models import (
     AplicacionMovimientoPagoNomina,
@@ -293,15 +294,16 @@ def recognize_obligation(*, context, obligation):
             accounts = _rule_accounts(
                 context, "REGALIA_RECONOCIMIENTO", ("gasto_regalia", "pasivo_regalia")
             )
-            provision_key = f"{regalia.empleado_id}:{regalia.anio}"
-            provision = money(
-                AsientoContable.objects.filter(
-                    empresa=context.empresa,
-                    origen_tipo="PROVISION_REGALIA",
-                    origen_id=provision_key,
-                    estado="CONTABILIZADO",
-                ).aggregate(total=Sum("total_debito"))["total"]
+            # El total del asiento no identifica por sí solo el pasivo disponible.
+            from contabilidad.models import LineaAsientoContable
+            lines_provision = LineaAsientoContable.objects.select_related("asiento").select_for_update(
+                of=("asiento",)
+            ).filter(
+                asiento__empresa=context.empresa, asiento__moneda=obligation.moneda,
+                asiento__estado="CONTABILIZADO", asiento__origen_tipo="PROVISION_REGALIA",
+                asiento__origen_id=f"{regalia.empleado_id}:{regalia.anio}", cuenta=accounts["pasivo_regalia"],
             )
+            provision = money(sum((i.credito - i.debito for i in lines_provision), ZERO))
             difference = money(obligation.importe_reconocido - provision)
             obligation.provision_reconocida = provision
             obligation.diferencia_reconocida = difference
@@ -337,7 +339,7 @@ def recognize_obligation(*, context, obligation):
                 origen_id=obligation.pk,
                 concepto=f"Reconocimiento regalía {regalia.anio} · {regalia.empleado.codigo}",
                 lineas=lines,
-                fecha=timezone.localdate(regalia.aprobado_en) if regalia.aprobado_en else timezone.localdate(),
+                fecha=timezone.localtime(regalia.aprobado_en).date() if regalia.aprobado_en else timezone.localdate(),
                 moneda=obligation.moneda,
             )
     except (ConfiguracionContableError, ValidationError) as error:
@@ -509,7 +511,7 @@ def register_payment(
         existing_movement = MovimientoTesoreria.objects.select_for_update(of=("self",)).select_related(
             "cuenta__moneda", "caja__moneda"
         ).get(pk=existing_movement.pk, empresa=context.empresa, tipo="EGRESO")
-        if (existing_movement.referencia.startswith("PAGO_NOMINA:")
+        if (existing_movement.referencia.startswith(("PAGO_NOMINA:", "REMESA_NOMINA:"))
                 or existing_movement.aplicaciones_pago_nomina.filter(origen="GENERADO").exists()
                 or MovimientoTesoreria.objects.filter(
                     empresa=context.empresa, referencia=f"REVERSO_EGRESO:{existing_movement.referencia}"
@@ -550,6 +552,8 @@ def register_payment(
             ).first()
             if cash is None:
                 raise ValidationError("La caja no pertenece a la empresa y moneda de la obligación.")
+    if obligation.regalia_id:
+        validar_cobertura(obligation, date, amount)
     payment = PagoNomina.objects.create(
         empresa=context.empresa, obligacion=obligation, monto=amount, fecha=date,
         moneda=obligation.moneda, metodo=method, cuenta=account, caja=cash,
@@ -633,6 +637,8 @@ def reverse_payment(*, context, payment, reason):
     movement = MovimientoTesoreria.objects.select_for_update().get(
         pk=payment.movimiento_tesoreria_id, empresa=context.empresa
     )
+    if obligation.regalia_id and timezone.localdate() < payment.fecha:
+        raise ValidationError("No puede revertir antes de la fecha del pago.")
     if movement.conciliado:
         raise ValidationError("Debe deshacer la conciliación antes de revertir el pago.")
     application = payment.aplicacion_movimiento
@@ -641,7 +647,8 @@ def reverse_payment(*, context, payment, reason):
         source = movement.cuenta or movement.caja
         type(source).objects.select_for_update().get(pk=source.pk, empresa=context.empresa)
         dto = revertir_egreso(
-            context=context, origen_tipo="PAGO_NOMINA", origen_id=payment.pk, motivo=reason
+            context=context, origen_tipo="PAGO_NOMINA", origen_id=payment.pk, motivo=reason,
+            fecha_reversion=timezone.localdate() if obligation.regalia_id else None,
         )
         payment.movimiento_reverso = MovimientoTesoreria.objects.get(pk=dto.id)
     if payment.asiento_pago_id:
@@ -858,7 +865,16 @@ def check_internal_consistency(obligation):
                         or entry.total_debito != abs(obligation.diferencia_reconocida)
                         or entry.total_credito != entry.total_debito):
         issues.append("Reconocimiento contable pendiente o inconsistente.")
+    cuts = []
+    if obligation.regalia_id and obligation.reconocida_en:
+        try:
+            cuts = cortes_regalia(obligation, [])
+            if any(row["saldo"] < ZERO for row in cuts):
+                issues.append("Aplicación sin cobertura histórica. Revise el corte, el soporte y los ajustes.")
+        except ValidationError as error:
+            issues.extend(error.messages)
     return {
+        "cortes": cuts,
         "importe_reconocido": money(obligation.importe_reconocido),
         "importe_pagado_guardado": money(obligation.importe_pagado),
         "importe_pagado_aplicaciones": effective,

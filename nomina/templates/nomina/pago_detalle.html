@@ -3,6 +3,16 @@
 <div class="ds-kpi-grid"><article class="ds-kpi"><span>Importe</span><strong>RD$ {{ pago.monto|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Fecha</span><strong>{{ pago.fecha }}</strong></article><article class="ds-kpi"><span>Método</span><strong>{{ pago.get_metodo_display }}</strong></article><article class="ds-kpi"><span>Movimiento</span><strong>#{{ pago.movimiento_tesoreria_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Asiento</span><strong>#{{ pago.asiento_pago_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Conciliado</span><strong>{% if pago.movimiento_tesoreria.conciliado %}Sí{% else %}No{% endif %}</strong></article></div>
 <article class="ds-card"><h2>Historial inmutable</h2><div class="ds-enterprise-table-wrap"><table class="ds-enterprise-table"><thead><tr><th>Fecha</th><th>Evento</th><th>Usuario</th><th>Motivo</th></tr></thead><tbody>{% for item in pago.historial.all %}<tr><td>{{ item.fecha }}</td><td>{{ item.evento }}</td><td>{{ item.usuario }}</td><td>{{ item.motivo|default:"—" }}</td></tr>{% empty %}<tr><td colspan="4">Sin eventos.</td></tr>{% endfor %}</tbody></table></div></article>
 {% if conciliacion_form %}<article class="ds-card"><h2>Conciliar con extracto</h2><form method="post" action="{% url 'nomina:pago_conciliar' pago.pk %}">{% csrf_token %}{{ conciliacion_form.as_p }}<button class="ds-btn">Conciliar</button></form></article>{% endif %}
+{% if control.cortes %}
+<section class="ds-card">
+  <h2>Regalía · cobertura por fecha contable</h2>
+  <p>Aprobación: {{ pago.obligacion.regalia.aprobado_en|date:"d/m/Y H:i" }} · Registro del reconocimiento: {{ pago.obligacion.reconocida_en|date:"d/m/Y H:i" }}.</p>
+  <p>Registro del pago: {{ pago.registrado_en|date:"d/m/Y H:i" }} · Tesorería: {{ pago.movimiento_tesoreria.fecha|date:"d/m/Y" }}. No acredita la fecha valor del extracto.</p>
+  <div style="overflow-x:auto"><table class="table"><thead><tr><th>Fecha</th><th>Pasivo acumulado</th><th>Aplicado neto</th><th>Saldo</th></tr></thead>
+  <tbody>{% for row in control.cortes %}<tr><td>{{ row.fecha|date:"d/m/Y" }}</td><td>{{ row.reconocido|floatformat:2|intcomma }}</td><td>{{ row.aplicado|floatformat:2|intcomma }}</td><td>{{ row.saldo|floatformat:2|intcomma }}</td></tr>{% endfor %}</tbody></table></div>
+  <p>Reconstrucción según el diario. Los saldos negativos requieren revisión documentada, no otro egreso ni un anticipo automático.</p>
+</section>
+{% endif %}
 <article class="ds-card"><h2>Control interno de la obligación</h2>
 <p>Reconocido: {{ control.importe_reconocido|floatformat:2|intcomma }} · Reversado: {{ pago.obligacion.importe_reversado|floatformat:2|intcomma }}.</p>
 <p>Pagos efectivos: {{ control.pagos_efectivos }} · Saldo: {{ control.saldo|floatformat:2|intcomma }}. No sustituye la conciliación bancaria.</p>

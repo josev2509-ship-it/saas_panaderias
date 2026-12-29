@@ -64,14 +64,17 @@ def registrar_egreso(*, context, origen_tipo, origen_id, fecha, monto, referenci
     return _dto(movimiento)
 
 @transaction.atomic
-def revertir_egreso(*,context,origen_tipo,origen_id,motivo):
+def revertir_egreso(*,context,origen_tipo,origen_id,motivo,fecha_reversion=None):
     if not motivo:raise ValidationError("El motivo es obligatorio.")
     original=MovimientoTesoreria.objects.select_for_update().get(empresa=context.empresa,tipo="EGRESO",referencia=f"{origen_tipo}:{origen_id}")
     if original.conciliado:raise ValidationError("Debe desconciliar el egreso antes de revertirlo.")
     clave=f"REVERSO_EGRESO:{origen_tipo}:{origen_id}";existente=MovimientoTesoreria.objects.filter(empresa=context.empresa,referencia=clave).first()
     if existente:return _dto(existente)
-    destino=original.cuenta or original.caja;destino.__class__.objects.select_for_update().get(pk=destino.pk,empresa=context.empresa)
-    reverso=MovimientoTesoreria.objects.create(empresa=context.empresa,cuenta=original.cuenta,caja=original.caja,tipo="INGRESO",fecha=original.fecha,monto=original.monto,referencia=clave);destino.saldo+=original.monto;destino.save(update_fields=["saldo"])
+    destino=original.cuenta or original.caja
+    destino=destino.__class__.objects.select_for_update().get(pk=destino.pk,empresa=context.empresa)
+    if fecha_reversion and fecha_reversion < original.fecha:
+        raise ValidationError("El reverso no puede preceder al egreso.")
+    reverso=MovimientoTesoreria.objects.create(empresa=context.empresa,cuenta=original.cuenta,caja=original.caja,tipo="INGRESO",fecha=fecha_reversion or original.fecha,monto=original.monto,referencia=clave);destino.saldo+=original.monto;destino.save(update_fields=["saldo"])
     registrar_evento(empresa=context.empresa,usuario=context.usuario,request=context.request,objeto=reverso,modulo="tesoreria",accion=EventoAuditoria.Accion.OTRO,descripcion="Egreso revertido.",datos_nuevos={"original_id":original.pk,"motivo":motivo})
     event_bus.publish(MovimientoTesoreriaReversado(empresa_id=context.empresa.pk,usuario_id=getattr(context.usuario,"pk",None),agregado_tipo="tesoreria.movimientotesoreria",agregado_id=str(reverso.pk),referencia=clave,clave_idempotente=f"egreso-reversado:{original.pk}",payload={"schema_version":1,"empresa_id":context.empresa.pk,"movimiento_original_id":original.pk,"movimiento_reverso_id":reverso.pk}))
     return _dto(reverso)
