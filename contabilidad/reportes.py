@@ -2,8 +2,18 @@ from decimal import Decimal
 from django.db.models import Sum, Q
 from .models import AsientoContable,LineaAsientoContable
 
+def movimientos_de_libro(empresa, prefijo=""):
+    """El original permanece en su fecha; su contrapartida compensa en la suya."""
+    return Q(**{prefijo + "estado": "CONTABILIZADO"}) | Q(**{
+        prefijo + "estado": "REVERSADO",
+        prefijo + "reversion__empresa": empresa,
+        prefijo + "reversion__asiento_reversion__empresa": empresa,
+        prefijo + "reversion__asiento_reversion__estado__in": ("CONTABILIZADO", "REVERSADO"),
+    })
+
+
 def diario(*,empresa,desde=None,hasta=None,moneda=None,**dimensiones):
- qs=AsientoContable.objects.filter(empresa=empresa,estado="CONTABILIZADO",
+ qs=AsientoContable.objects.filter(movimientos_de_libro(empresa), empresa=empresa,
                               diario__empresa=empresa,periodo__empresa=empresa).filter(
      Q(moneda__isnull=True)|Q(moneda__empresa=empresa)
  ).select_related("diario","periodo")
@@ -16,7 +26,7 @@ def _dimensiones(qs, dimensiones):
   if valor is not None:qs=qs.filter(**{f"dimensiones__{codigo.upper()}":getattr(valor,"pk",valor)})
  return qs
 def mayor(*,empresa,cuenta=None,desde=None,hasta=None,moneda=None,centro=None,proyecto=None,sucursal=None,**extra):
- qs=LineaAsientoContable.objects.filter(asiento__empresa=empresa,cuenta__empresa=empresa,cuenta__plan__empresa=empresa,asiento__estado="CONTABILIZADO",
+ qs=LineaAsientoContable.objects.filter(movimientos_de_libro(empresa, "asiento__"), asiento__empresa=empresa,cuenta__empresa=empresa,cuenta__plan__empresa=empresa,
                                     asiento__diario__empresa=empresa,asiento__periodo__empresa=empresa).filter(
      Q(asiento__moneda__isnull=True)|Q(asiento__moneda__empresa=empresa)
  ).select_related("cuenta","asiento")
@@ -29,7 +39,7 @@ def mayor(*,empresa,cuenta=None,desde=None,hasta=None,moneda=None,centro=None,pr
  qs=_dimensiones(qs,{"CENTRO_COSTO":centro,"PROYECTO":proyecto,"SUCURSAL":sucursal,**extra})
  return [{"asiento_id":x.asiento_id,"asiento":x.asiento.numero,"fecha":str(x.asiento.fecha),"cuenta":x.cuenta.codigo,"nombre":x.cuenta.nombre,"moneda_id":x.asiento.moneda_id,"tasa_cambio":str(x.asiento.tasa_cambio),"dimensiones":x.dimensiones,"debito":str(x.debito),"credito":str(x.credito),"debito_base":str(x.debito*x.asiento.tasa_cambio),"credito_base":str(x.credito*x.asiento.tasa_cambio)} for x in qs.order_by("cuenta__codigo","asiento__fecha","asiento__numero","asiento_id","pk")]
 def saldos(*,empresa,desde=None,hasta=None,moneda=None,centro=None,proyecto=None,sucursal=None,**extra):
- qs=LineaAsientoContable.objects.filter(asiento__empresa=empresa,cuenta__empresa=empresa,cuenta__plan__empresa=empresa,asiento__estado="CONTABILIZADO",
+ qs=LineaAsientoContable.objects.filter(movimientos_de_libro(empresa, "asiento__"), asiento__empresa=empresa,cuenta__empresa=empresa,cuenta__plan__empresa=empresa,
                                     asiento__diario__empresa=empresa,asiento__periodo__empresa=empresa).filter(
      Q(asiento__moneda__isnull=True)|Q(asiento__moneda__empresa=empresa)
  )

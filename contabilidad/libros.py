@@ -84,8 +84,10 @@ def detalle_asiento(request, pk):
     if not request.user.has_perm("contabilidad.view_lineaasientocontable"):
         raise PermissionDenied
     asiento = get_object_or_404(
-        AsientoContable.objects.select_related("diario", "periodo", "moneda__moneda"),
-        pk=pk, empresa=empresa, estado="CONTABILIZADO", diario__empresa=empresa, periodo__empresa=empresa,
+        AsientoContable.objects.select_related("diario", "periodo", "moneda__moneda").filter(
+            reportes.movimientos_de_libro(empresa)
+        ),
+        pk=pk, empresa=empresa, diario__empresa=empresa, periodo__empresa=empresa,
     )
     if asiento.moneda_id and asiento.moneda.empresa_id != empresa.pk:
         raise PermissionDenied
@@ -133,7 +135,7 @@ def libro(request, tipo):
     base = MonedaEmpresa.objects.filter(empresa=empresa, es_base=True).select_related("moneda").first()
     form = Periodo(request.GET, empresa=empresa, libro=tipo)
     ctx = {"empresa": empresa, "titulo": titulo, "tipo": tipo, "form": form,
-           "base": base, "criterio": "Solo asientos contabilizados. Los reversos siguen el estado registrado en el libro."}
+           "base": base, "criterio": "El original y su reversión se muestran por separado, cada uno en su fecha contable."}
     if not form.is_bound or not form.is_valid() or not base:
         if request.GET.get("csv"):
             return HttpResponse("Revise el período, la moneda base y los filtros.", status=400)

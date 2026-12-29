@@ -245,7 +245,8 @@ def contabilizar_ajuste_manual(*, context, concepto, lineas, referencia, simular
 
 
 def balanza(*, empresa, periodo):
-    return list(LineaAsientoContable.objects.filter(asiento__empresa=empresa, asiento__periodo=periodo, asiento__estado="CONTABILIZADO").values("cuenta__codigo", "cuenta__nombre").annotate(debito=Sum("debito"), credito=Sum("credito")))
+    from .reportes import movimientos_de_libro
+    return list(LineaAsientoContable.objects.filter(movimientos_de_libro(empresa, "asiento__"), asiento__empresa=empresa, asiento__periodo=periodo, cuenta__empresa=empresa, cuenta__plan__empresa=empresa).values("cuenta__codigo", "cuenta__nombre").annotate(debito=Sum("debito"), credito=Sum("credito")))
 
 def revertir_documento(*,context,origen_tipo,origen_id,motivo):
     from .services import revertir_asiento

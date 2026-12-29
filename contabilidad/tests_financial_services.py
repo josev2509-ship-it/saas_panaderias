@@ -54,6 +54,23 @@ class FinancialServiceTest(TestCase):
         self.assertEqual(reversa.pk, segunda.pk)
         self.assertEqual(reversa.total_debito, reversa.total_credito)
 
+    def test_diario_mayor_y_balanza_no_pierden_el_devengo_reversado(self):
+        from . import reportes
+        from .api import balanza
+
+        original = self.asiento()
+        inverso = revertir_asiento(context=self.context, asiento=original, motivo="Retorno de prueba")
+        origenes = {original.pk, inverso.pk}
+        self.assertEqual({a['id'] for a in reportes.diario(empresa=self.empresa)}, origenes)
+        mayor = reportes.mayor(empresa=self.empresa, cuenta=self.debito.codigo)
+        self.assertEqual({a['asiento_id'] for a in mayor}, origenes)
+        for filas in (reportes.saldos(empresa=self.empresa), balanza(empresa=self.empresa, periodo=self.periodo)):
+            self.assertEqual(len(filas), 2)
+            for linea in filas:
+                self.assertEqual(linea['debito'], original.total_debito)
+                self.assertEqual(linea['credito'], original.total_credito)
+        self.assertEqual(Decimal(reportes.estado_resultados(empresa=self.empresa)['resultado']), 0)
+
     def test_importacion_bancaria_preview_confirmacion_y_duplicados(self):
         cuenta = CuentaBancariaEmpresa.objects.create(empresa=self.empresa, banco="Banco", numero_enmascarado="****1234", moneda=self.moneda)
         csv = "fecha,descripcion,referencia,debito,credito,saldo\n2026-08-02,Venta,REF-1,0,150.25,150.25\n"
