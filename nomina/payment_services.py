@@ -590,7 +590,11 @@ def register_payment(
         regalia.save(update_fields=("total_pagado", "estado"))
     HistorialPagoNomina.objects.create(
         pago=payment, evento="REGISTRADO", usuario=context.usuario,
-        datos={"movimiento_id": movement.pk, "asiento_id": payment.asiento_pago_id},
+        datos={
+            "movimiento_id": movement.pk, "asiento_id": payment.asiento_pago_id,
+            "reconocido": str(obligation.importe_reconocido),
+            "saldo_despues": str(money(obligation.saldo_pendiente)),
+        },
     )
     registrar_evento(
         empresa=context.empresa, usuario=context.usuario, request=context.request,

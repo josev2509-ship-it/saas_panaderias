@@ -83,7 +83,7 @@ def payslip_pdf(detail):
     identidad_quincena = f" · Quincena {period.get('quincena')}" if period.get("quincena") else ""
     etiqueta_salario_periodo = "Salario ordinario de esta quincena" if period.get("quincena") else "Salario ordinario del período"
     pago_previsto = period.get("fecha_pago_prevista") or "No configurado"
-    story = [Paragraph(template.encabezado, styles["Normal"]) if template and template.encabezado else Spacer(1, 1), Paragraph(f"Nómina: {detail.nomina.numero} · Período: {period['desde']} a {period['hasta']}{identidad_quincena}", styles["Normal"]), Paragraph(f"Empleado: {employee['nombre']} · Código: {employee['codigo']} · Cédula: {employee['identificacion']}", styles["Normal"]), Paragraph(f"Puesto: {employee['puesto']} · Ingreso: {employee['fecha_ingreso']} · Salario de origen: {_money(salario_origen)} ({frecuencia_origen}) · Pago: {frecuencia_pago}", styles["Normal"]), Paragraph(f"{etiqueta_salario_periodo}: {_money(detail.salario_periodo)} · Pago previsto: {pago_previsto}", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(income_rows, [110 * mm, 55 * mm]), Spacer(1, 4 * mm), _styled_table(deduction_rows, [110 * mm, 55 * mm]), Spacer(1, 3 * mm)] + loan_notes + [Spacer(1, 5 * mm), Paragraph(f"Aportes patronales: {_money(detail.aportes)}", styles["Normal"]), Paragraph(f"<b>NETO A PAGAR: {_money(detail.neto)}</b>", styles["Heading2"]), Paragraph((template.pie if template else "") or "Documento privado generado desde el snapshot histórico de la nómina.", styles["Normal"])]
+    story = [Paragraph(template.encabezado, styles["Normal"]) if template and template.encabezado else Spacer(1, 1), Paragraph(f"Nómina: {detail.nomina.numero} · Período: {period['desde']} a {period['hasta']}{identidad_quincena}", styles["Normal"]), Paragraph(f"Empleado: {employee['nombre']} · Código: {employee['codigo']} · Cédula: {employee['identificacion']}", styles["Normal"]), Paragraph(f"Puesto: {employee['puesto']} · Ingreso: {employee['fecha_ingreso']} · Salario de origen: {_money(salario_origen)} ({frecuencia_origen}) · Pago: {frecuencia_pago}", styles["Normal"]), Paragraph(f"{etiqueta_salario_periodo}: {_money(detail.salario_periodo)} · Pago previsto: {pago_previsto}", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(income_rows, [110 * mm, 55 * mm]), Spacer(1, 4 * mm), _styled_table(deduction_rows, [110 * mm, 55 * mm]), Spacer(1, 3 * mm)] + loan_notes + [Spacer(1, 5 * mm), Paragraph(f"Aportes patronales: {_money(detail.aportes)}", styles["Normal"]), Paragraph(f"<b>NETO A PAGAR: {_money(detail.neto)}</b>", styles["Heading2"]), Paragraph("Volante de cálculo · formato v2 · No acredita un desembolso.", styles["Normal"]), Paragraph((template.pie if template else "") or "Documento privado generado desde el snapshot histórico de la nómina.", styles["Normal"])]
     return _build_pdf("Volante de pago", detail.nomina.empresa, story)
 
 
@@ -91,6 +91,8 @@ def payment_receipt_pdf(payment):
     """Builds the private, immutable receipt from the payment snapshot."""
     styles = getSampleStyleSheet()
     obligation = payment.obligacion
+    event = payment.historial.filter(evento="REGISTRADO").order_by("pk").first()
+    recorded = event.datos if event else {}
     employee = obligation.empleado
     origin = obligation.snapshot
     source_label = (
@@ -107,8 +109,22 @@ def payment_receipt_pdf(payment):
         ["Referencia", payment.referencia or "—"],
         ["Movimiento de tesorería", str(payment.movimiento_tesoreria_id or "—")],
         ["Importe pagado", _money(payment.monto)],
-        ["Estado", payment.get_estado_display()],
+        ["Estado al emitir el recibo", payment.get_estado_display()],
     ]
+    period = origin.get("periodo") or {}
+    if period.get("desde") and period.get("hasta"):
+        rows.insert(3, ["Período", f"{period['desde']} a {period['hasta']}"])
+    if "saldo_despues" in recorded and "reconocido" in recorded:
+        # Una primera impresión puede solicitarse después de otro abono.
+        pending = Decimal(recorded["saldo_despues"])
+        rows.extend([
+            ["Importe reconocido entonces", _money(Decimal(recorded["reconocido"]))],
+            ["Aplicación", "Parcial" if pending else "Completa"],
+            ["Saldo tras este pago", _money(pending)],
+        ])
+    else:
+        rows.append(["Saldo tras este pago", "Sin captura histórica; consultar el auxiliar."])
+    rows.append(["Versión del formato", "2"])
     story = [
         Paragraph("Documento privado. No es un comprobante fiscal.", styles["Normal"]),
         Paragraph(
@@ -175,14 +191,25 @@ def regalia_pdf(regalia):
         Paragraph(f"Base anual total: <b>{_money(regalia.total_base)}</b>", styles["Normal"]),
         Paragraph(f"Duodécima parte: <b>{_money(regalia.duodecima)}</b>", styles["Heading3"]),
         Paragraph(f"Mejora acordada separada: {_money(regalia.mejora_acordada)}", styles["Normal"]),
-        Paragraph(f"Total reconocido: <b>{_money(regalia.total_reconocido)}</b>", styles["Heading2"]),
-        Paragraph(f"Pagado registrado: {_money(regalia.total_pagado)} · Pendiente: {_money(regalia.pendiente_pago)}", styles["Normal"]),
+        Paragraph(f"Cálculo aprobado sin ajustes: <b>{_money(regalia.total_reconocido)}</b>", styles["Normal"]),
         Spacer(1, 4 * mm),
         Paragraph(
             "Este documento registra el cálculo anual. No acredita por sí mismo un desembolso, una conciliación bancaria ni una transmisión fiscal.",
             styles["Normal"],
         ),
     ]
+    obligation = getattr(regalia, "obligacion_pago", None)
+    if obligation and (obligation.empresa_id != regalia.empresa_id or obligation.empleado_id != employee.pk):
+        raise ValueError("La obligación no pertenece al titular de la regalía.")
+    recognized = obligation.importe_reconocido if obligation else regalia.total_reconocido
+    paid = obligation.importe_pagado if obligation else regalia.total_pagado
+    difference = recognized - paid
+    story.extend([
+        Paragraph(f"Derecho vigente: <b>{_money(recognized)}</b>", styles["Heading2"]),
+        Paragraph(f"Pagado registrado: {_money(paid)} · Pendiente: {_money(max(difference, 0))}", styles["Normal"]),
+    ])
+    if difference < 0:
+        story.append(Paragraph(f"Exceso por revisar: <b>{_money(-difference)}</b>. No genera una deuda automática.", styles["Normal"]))
     if regalia.requiere_revision:
         story.insert(3, Paragraph(f"REQUIERE REVISIÓN: {regalia.motivo_revision}", styles["Heading3"]))
     return _build_pdf(f"Regalía pascual {regalia.anio}", regalia.empresa, story)

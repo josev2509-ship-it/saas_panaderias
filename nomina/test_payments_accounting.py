@@ -272,6 +272,17 @@ class PayrollPaymentsAccountingTests(TestCase):
         self.assertEqual(obligation.importe_pagado, Decimal("9000.00"))
         self.assertEqual(PagoNomina.objects.filter(obligacion=obligation).count(), 2)
         self.assertNotEqual(first.movimiento_tesoreria_id, second.movimiento_tesoreria_id)
+        from nomina.documents import payment_receipt_pdf
+        # Primera impresión diferida hasta después del segundo pago.
+        with patch("nomina.documents._build_pdf", side_effect=lambda title, org, body: body):
+            table = next(node for node in payment_receipt_pdf(first) if hasattr(node, "_cellvalues"))
+            cells = dict(table._cellvalues)
+            self.assertEqual(cells["Importe reconocido entonces"], "RD$ 9,000.00")
+            self.assertEqual(cells["Saldo tras este pago"], "RD$ 5,000.00")
+            self.assertEqual(cells["Aplicación"], "Parcial")
+            full = next(node for node in payment_receipt_pdf(second) if hasattr(node, "_cellvalues"))
+            self.assertEqual(dict(full._cellvalues)["Saldo tras este pago"], "RD$ 0.00")
+            self.assertEqual(dict(full._cellvalues)["Aplicación"], "Completa")
         self.assertTrue(check_internal_consistency(obligation)["cuadra"])
         self.client.force_login(self.user)
         self.assertContains(self.client.get(reverse("nomina:pago_detalle", args=[first.pk])), "Control interno")
@@ -584,6 +595,12 @@ class PayrollPaymentsAccountingTests(TestCase):
         regalia.refresh_from_db()
         self.assertEqual(regalia.total_reconocido, Decimal("30000"))
         self.assertEqual(regalia.pendiente_pago, 0)
+        from nomina.documents import regalia_pdf
+        with patch("nomina.documents._build_pdf", side_effect=lambda title, org, body: body):
+            body = " ".join(p.getPlainText() for p in regalia_pdf(regalia) if hasattr(p, "getPlainText"))
+            self.assertIn("Derecho vigente: RD$ 25,000.00", body)
+            self.assertIn("Exceso por revisar: RD$ 5,000.00", body)
+            self.assertIn("RD$ 30,000.00", body)
         ensure_regalia_obligation(context=self.context, regalia=regalia)
         obligation.refresh_from_db()
         self.assertEqual(obligation.estado, "EXCESO")
