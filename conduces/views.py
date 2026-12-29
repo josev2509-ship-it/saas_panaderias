@@ -8,7 +8,7 @@ from .utils import suscripcion_requerida
 from django.http import HttpResponse, FileResponse
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum, Count, F
 from django.db.models.functions import TruncMonth
 from django.contrib import messages
@@ -2184,35 +2184,50 @@ def facturacion(request):
 
 @login_required(login_url="login_usuario")
 @modulo_requerido("modulo_facturacion")
+@require_POST
 def crear_producto_facturacion(request):
     empresa = obtener_empresa(request)
+    alta = request.user.has_perm("conduces.add_productofacturacion")
+    cambio = request.user.has_perm("conduces.change_productofacturacion")
+    if not alta and not cambio:
+        raise PermissionDenied
 
-    if request.method == "POST":
-        categoria = request.POST.get("categoria")
-        nombre_factura = request.POST.get("nombre", "").strip()
-        precio = request.POST.get("precio_sin_itbis", "0").replace(",", ".")
-        aplica_itbis = request.POST.get("aplica_itbis") == "on"
-        porcentaje_itbis = request.POST.get("porcentaje_itbis", "18").replace(",", ".")
+    # El formulario también actualiza por categoría. Un alta concurrente no
+    # puede convertir una petición con solo add en una modificación.
+    categoria = request.POST.get("categoria")
+    productos = ProductoFacturacion.objects.filter(empresa=empresa, categoria=categoria)
+    with transaction.atomic():
+        producto = productos.select_for_update().first()
+        if (producto is None and not alta) or (producto is not None and not cambio):
+            raise PermissionDenied
+        valores = {
+            "nombre_factura": request.POST.get("nombre", "").strip(),
+            "precio_sin_itbis": Decimal(request.POST.get("precio_sin_itbis", "0").replace(",", ".")),
+            "aplica_itbis": request.POST.get("aplica_itbis") == "on",
+            "porcentaje_itbis": Decimal(request.POST.get("porcentaje_itbis", "18").replace(",", ".")),
+            "activo": True,
+        }
+        if producto is None:
+            try:
+                with transaction.atomic():
+                    ProductoFacturacion.objects.create(empresa=empresa, categoria=categoria, **valores)
+            except IntegrityError:
+                producto = productos.select_for_update().first()
+                if producto is None:
+                    raise
+                if not cambio:
+                    raise PermissionDenied
+        if producto is not None:
+            for campo, valor in valores.items():
+                setattr(producto, campo, valor)
+            producto.save(update_fields=valores.keys())
 
-        ProductoFacturacion.objects.update_or_create(
-            empresa=empresa,
-            categoria=categoria,
-            defaults={
-                "nombre_factura": nombre_factura,
-                "precio_sin_itbis": Decimal(precio),
-                "aplica_itbis": aplica_itbis,
-                "porcentaje_itbis": Decimal(porcentaje_itbis),
-                "activo": True,
-            }
-        )
-
-        messages.success(request, "Producto de facturación guardado correctamente.")
-
+    messages.success(request, "Producto de facturación guardado correctamente.")
     return redirect("facturacion")
 
 
 @login_required(login_url="login_usuario")
-@modulo_requerido("modulo_facturacion")
+@modulo_requerido("modulo_facturacion", permiso="conduces.change_productofacturacion")
 def editar_producto_facturacion(request, producto_id):
     empresa = obtener_empresa(request)
     producto = get_object_or_404(ProductoFacturacion, id=producto_id, empresa=empresa)
@@ -2233,7 +2248,8 @@ def editar_producto_facturacion(request, producto_id):
 
 
 @login_required(login_url="login_usuario")
-@modulo_requerido("modulo_facturacion")
+@modulo_requerido("modulo_facturacion", permiso="conduces.delete_productofacturacion")
+@require_POST
 def eliminar_producto_facturacion(request, producto_id):
     empresa = obtener_empresa(request)
     producto = get_object_or_404(ProductoFacturacion, id=producto_id, empresa=empresa)
