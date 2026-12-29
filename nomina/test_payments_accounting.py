@@ -305,6 +305,21 @@ class PayrollPaymentsAccountingTests(TestCase):
         self.assertFalse(ReciboNomina.objects.exists())
         self.assertFalse(MovimientoTesoreria.objects.exists())
 
+    def test_inactive_source_after_opening_form_is_controlled_and_atomic(self):
+        obligation = self.obligation()
+        stale = CuentaBancariaEmpresa.objects.get(pk=self.bank.pk)
+        CuentaBancariaEmpresa.objects.filter(pk=stale.pk).update(activa=False)
+        entries = AsientoContable.objects.count()
+        with self.assertRaisesMessage(ValidationError, "cuenta bancaria"):
+            register_payment(
+                context=self.context, obligation=obligation, amount="100", date=date(2026, 12, 20),
+                method="TRANSFERENCIA", idempotency_key="inactive-after-read", account=stale,
+            )
+        self.assertFalse(obligation.pagos.exists())
+        self.assertFalse(MovimientoTesoreria.objects.exists())
+        self.assertEqual(AsientoContable.objects.count(), entries)
+        self.assertEqual(CuentaBancariaEmpresa.objects.get(pk=stale.pk).saldo, stale.saldo)
+
     def test_adjustment_requires_authority_and_cannot_change_ordinary_payroll(self):
         obligation = self.obligation()
         data = dict(obligation=obligation, date=date(2026, 12, 21), amount="8000", expected="9000",

@@ -17,7 +17,7 @@ from contabilidad.services import revertir_asiento
 from documentos.models import Documento, TipoDocumento
 from documentos.services import crear_documento_asociado
 from tesoreria.api import registrar_egreso, revertir_egreso
-from tesoreria.models import ConciliacionBancaria, LineaConciliacion, LineaExtractoBancario, MovimientoTesoreria
+from tesoreria.models import Caja, ConciliacionBancaria, CuentaBancariaEmpresa, LineaConciliacion, LineaExtractoBancario, MovimientoTesoreria
 from tesoreria.services import conciliar_linea, desconciliar_linea
 
 from .documents import payment_receipt_pdf, payslip_pdf
@@ -535,9 +535,21 @@ def register_payment(
     else:
         if bool(account) == bool(cash):
             raise ValidationError("Seleccione exactamente una cuenta bancaria o caja.")
-        source = account or cash
-        if source.empresa_id != context.empresa.pk or source.moneda_id != obligation.moneda_id:
-            raise ValidationError("La cuenta o caja no pertenece a la empresa y moneda de la obligación.")
+        # El formulario pudo cargarse antes de una baja o cambio de moneda.
+        # Validar bajo bloqueo antes de crear el pago; un reintento ya resuelto
+        # no vuelve a consumir ni a validar el instrumento histórico.
+        if account:
+            account = CuentaBancariaEmpresa.objects.select_for_update().filter(
+                pk=account.pk, empresa=context.empresa, activa=True, moneda=obligation.moneda,
+            ).first()
+            if account is None:
+                raise ValidationError("La cuenta bancaria no pertenece a la empresa y moneda de la obligación o no está activa.")
+        else:
+            cash = Caja.objects.select_for_update().filter(
+                pk=cash.pk, empresa=context.empresa, moneda=obligation.moneda,
+            ).first()
+            if cash is None:
+                raise ValidationError("La caja no pertenece a la empresa y moneda de la obligación.")
     payment = PagoNomina.objects.create(
         empresa=context.empresa, obligacion=obligation, monto=amount, fecha=date,
         moneda=obligation.moneda, metodo=method, cuenta=account, caja=cash,
