@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% block content %}
+{% include 'nomina/_estilo_periodo.html' %}
+<section class="el-page pay-ui">
+  <h1>{{ titulo }}</h1>
+  <article class="panel">
+    <h2>{{ periodo }}</h2>
+    <p>{{ periodo.tipo }} · {{ periodo.get_naturaleza_display }}</p>
+    <p>Corte: {{ periodo.corte_novedades|date:"d/m/Y"|default:"—" }} · Pago previsto: {{ periodo.fecha_pago_prevista|date:"d/m/Y"|default:"—" }}</p>
+    <p class="desc">Período {{ periodo.estado }} · {% if corrida %}{{ corrida.numero }} · {{ corrida.estado }}{% else %}Nómina sin crear{% endif %}</p>
+    {% if corrida and corrida.estado != 'BORRADOR' %}<p>Empleados: {{ corrida.detalles.count }} · Neto RD$ {{ corrida.total_neto|floatformat:2|intcomma }}</p>{% endif %}
+  </article>
+  <p class="note">{% if accion == 'borrador' %}Se asignará el número interno. No se aplican descuentos ni se mueve dinero.
+    {% elif accion == 'calcular' %}Se calcularán los importes del grupo. Si ya existe un cálculo provisional se actualizará. No se genera un pago.
+    {% elif accion == 'aprobar' %}Se fijará la versión. El reconocimiento contable y el efectivo son pasos separados.
+    {% else %}Se consolidarán las cuotas y obligaciones aplicables. Cerrar no desembolsa dinero.{% endif %}
+  </p>
+  <form class="bar" method="post">{% csrf_token %}
+    <input name="version" type="hidden" value="{{ version }}">
+    {% if objetivo %}<input name="estado" type="hidden" value="{{ objetivo }}">{% endif %}
+    <button type="submit" class="ds-btn">Confirmar: {{ titulo }}</button>
+    <a class="ds-btn ds-btn--secondary" href="{% url 'nomina:periodo' periodo.pk %}">Cancelar</a>
+  </form>
+</section>
+{% endblock %}

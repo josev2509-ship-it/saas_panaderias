@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% load humanize %}
+{% block content %}
+{% include 'nomina/_estilo_periodo.html' %}
+<section class="el-page pay-ui">
+  <header><a href="{% url 'nomina:dashboard' %}">Nómina</a> / PER-{{ periodo.pk }}
+    <h1>{{ periodo }}</h1>
+    <p class="desc">{{ periodo.tipo.nombre }} · Frecuencia {{ periodo.tipo.periodicidad|capfirst }} · {{ periodo.get_naturaleza_display }}</p>
+  </header>
+  <div class="cols">
+    <div class="panel"><small>Estado del período</small><strong class="badge-state">{{ estado|lower|capfirst }}</strong>
+      <p>Ciclo {{ periodo.ciclo|date:"m/Y"|default:"Sin ciclo" }} · {{ periodo.calendario_version }}</p>
+    </div>
+    <div class="panel"><small>Estado de la nómina</small>
+      {% if corrida %}<strong>{{ corrida.numero }} · {{ corrida.estado|lower|capfirst }}</strong>
+        {% if corrida.estado != 'BORRADOR' %}<p>Neto calculado: RD$ {{ corrida.total_neto|floatformat:2|intcomma }}</p>{% endif %}
+      {% else %}<strong>Sin crear</strong><p>Período guardado. Elija guardar un borrador o calcular.</p>{% endif %}
+    </div>
+    <div class="panel"><small>Corte de novedades</small><strong>{{ periodo.corte_novedades|date:"d/m/Y"|default:"Sin corte" }}</strong>
+      <small>Pago previsto</small><strong>{{ periodo.fecha_pago_prevista|date:"d/m/Y"|default:"Sin fecha" }}</strong>
+    </div>
+  </div>
+  {% if editable %}<div><a class="choice" href="{% url 'nomina:periodo_editar' periodo.pk %}">Editar calendario y empleados</a></div>{% endif %}
+  {% if bloqueo %}<p class="note">{{ bloqueo }}</p>{% endif %}
+  <article class="panel"><h2>Próximo paso</h2>
+    {% if not corrida or corrida.estado == 'BORRADOR' %}
+      <p class="desc">El borrador no genera pagos. Revise las fechas y el personal antes de calcular.</p>
+    {% elif corrida.estado == 'CALCULADA' %}
+      <p class="desc">Revise los importes y las incidencias antes de aprobar. La aprobación no efectúa un pago.</p>
+    {% elif corrida.estado == 'APROBADA' %}
+      <p class="desc">Aprobada. El cálculo está congelado. Cerrar no equivale a pagar.</p>
+    {% else %}
+      <p class="desc">Esta versión no admite recálculo. Los pagos y sus fechas se consultan por empleado.</p>
+    {% endif %}
+    {% if corrida.requiere_revision %}<p role="alert">Hay incidencias de cálculo pendientes en el detalle.</p>{% endif %}
+    {% include 'nomina/_pasos_nomina.html' %}
+    {% if corrida %}<p class="desc"><a href="{% url 'nomina:detalle' corrida.pk %}">Detalle y pagos por empleado</a></p>{% endif %}
+    {% if not acciones %}<p>No hay transiciones disponibles con su acceso y el estado actual.</p>{% endif %}
+  </article>
+  <div class="panel"><h2>Personal incluido</h2>
+    {% for item in periodo.empleados.all %}<p>{{ item }}</p>{% empty %}<p>Todos los empleados elegibles de esta empresa.</p>{% endfor %}
+  </div>
+  <p class="note">La fecha prevista no acredita el pago. La fecha efectiva se registra con cada movimiento de Caja o Banco.</p>
+</section>
+{% endblock %}

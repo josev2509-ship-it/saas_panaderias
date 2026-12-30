@@ -25,9 +25,23 @@
       <div class="ds-kpi-grid"><article class="ds-kpi"><span>Reconocido</span><strong>RD$ {{ obligacion_pago.importe_reconocido|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pagado</span><strong>RD$ {{ obligacion_pago.importe_pagado|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pendiente</span><strong>RD$ {{ obligacion_pago.saldo_pendiente|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Estado</span><strong>{{ obligacion_pago.get_estado_display }}</strong></article></div>
       {% if obligacion_pago.incidencia %}<div class="ds-alert ds-alert--warning">{{ obligacion_pago.incidencia }}</div>{% endif %}
       {% if perms.nomina.view_remesanomina and obligacion_pago.reconocida_en %}<a href="{% url 'nomina:remesas' obligacion_pago.pk %}" class="ds-btn">Remesas a terceros</a>{% endif %}
-      <div class="ds-actions">{% if not obligacion_pago.reconocida_en %}<form method="post" action="{% url 'nomina:reconocer_pago_nomina' nomina.pk detalle.pk %}">{% csrf_token %}<button class="ds-btn">Reintentar reconocimiento</button></form>{% elif obligacion_pago.saldo_pendiente > 0 and obligacion_pago.estado != 'BLOQUEADA' %}<a class="ds-btn" href="{% url 'nomina:pago_crear' obligacion_pago.pk %}">Registrar pago</a>{% endif %}{% for pago in obligacion_pago.pagos.all %}<a class="ds-btn ds-btn--secondary" href="{% url 'nomina:pago_detalle' pago.pk %}">Pago #{{ pago.pk }}</a>{% endfor %}</div>
+      <div class="ds-actions">
+        {% if nomina.estado == "APROBADA" or nomina.estado == "CERRADA" %}
+          {% if not obligacion_pago.reconocida_en %}
+            {% if puede_reconocer %}
+              <form method="post" action="{% url 'nomina:reconocer_pago_nomina' nomina.pk detalle.pk %}">{% csrf_token %}<button class="ds-btn">Reintentar reconocimiento</button></form>
+            {% endif %}
+          {% elif puede_pagar and not nomina.requiere_revision and obligacion_pago.saldo_pendiente > 0 %}
+            {% if obligacion_pago.estado == 'PENDIENTE' or obligacion_pago.estado == 'PARCIAL' %}
+              <a class="ds-btn" href="{% url 'nomina:pago_crear' obligacion_pago.pk %}">Registrar pago</a>
+            {% endif %}
+          {% endif %}
+        {% endif %}
+        {% for pago in obligacion_pago.pagos.all %}<a class="ds-btn ds-btn--secondary" href="{% url 'nomina:pago_detalle' pago.pk %}">Pago #{{ pago.pk }}</a>{% endfor %}
+      </div>
     {% elif nomina.estado == 'APROBADA' or nomina.estado == 'CERRADA' %}
-      <p>La aprobación no registra un desembolso. Reconozca primero la obligación congelada.</p><form method="post" action="{% url 'nomina:reconocer_pago_nomina' nomina.pk detalle.pk %}">{% csrf_token %}<button class="ds-btn">Reconocer obligación</button></form>
+      <p>La aprobación no es un desembolso. Primero se reconoce la obligación del empleado.</p>
+      {% if puede_reconocer %}<form method="post" action="{% url 'nomina:reconocer_pago_nomina' nomina.pk detalle.pk %}">{% csrf_token %}<button class="ds-btn">Reconocer obligación</button></form>{% else %}<p>El reconocimiento requiere autorización.</p>{% endif %}
     {% else %}<p>La nómina debe estar aprobada para reconocer la obligación.</p>{% endif %}
   </article>
   {% if nomina.estado == 'APROBADA' or nomina.estado == 'CERRADA' %}<article class="ds-card"><h2>Volante histórico</h2>{% if detalle.recibonomina %}<a class="ds-btn ds-btn--secondary" href="{% url 'nomina:volante_archivado' nomina.pk detalle.pk %}">Ver volante archivado</a>{% else %}<form method="post" action="{% url 'nomina:volante_archivar' nomina.pk detalle.pk %}">{% csrf_token %}<button class="ds-btn ds-btn--secondary">Archivar volante aprobado</button></form>{% endif %}</article>{% endif %}

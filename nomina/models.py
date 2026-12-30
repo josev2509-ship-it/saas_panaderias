@@ -19,6 +19,9 @@ class TipoNomina(Base):
     nombre = models.CharField(max_length=100)
     periodicidad = models.CharField(max_length=15)
 
+    def __str__(self):
+        return f"{self.nombre} · {self.periodicidad.capitalize()}"
+
 
 class PeriodoNomina(Base):
     NATURALEZAS = [("ORDINARIA", "Ordinaria"), ("EXTRAORDINARIA", "Extraordinaria")]
@@ -45,6 +48,10 @@ class PeriodoNomina(Base):
             models.CheckConstraint(condition=models.Q(desde__lte=models.F("hasta")), name="nomina_periodo_rango_ck"),
             models.CheckConstraint(condition=models.Q(quincena__isnull=True) | models.Q(quincena__in=(1, 2)), name="nomina_periodo_quincena_ck"),
         ]
+
+    def __str__(self):
+        tramo = self.get_quincena_display() if self.quincena else self.tipo.periodicidad.capitalize()
+        return f"{tramo} · {self.desde:%d/%m/%Y} – {self.hasta:%d/%m/%Y}"
 
     def clean(self):
         super().clean()

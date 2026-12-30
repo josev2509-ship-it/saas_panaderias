@@ -4,20 +4,20 @@ from datetime import timedelta
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Q
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, Http404, HttpResponse
 from django.core.files.base import ContentFile
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
-from django.views.decorators.http import require_POST
+from django.views.decorators.http import require_POST, require_http_methods
 from django.utils import timezone
 
 from auditoria.models import EventoAuditoria
 from auditoria.services import registrar_evento
 from conduces.tenant_context import obtener_empresa_requerida
-from rrhh.access import gestion_humana_requerida
+from rrhh.access import gestion_humana_requerida, tiene_autorizacion_gestion_humana as gestion_permitida
 from rrhh.models import Empleado, HistorialLaboral, SolicitudDocumentoRRHH
 from documentos.models import TipoDocumento
 from documentos.services import crear_documento_asociado
@@ -27,6 +27,7 @@ from .cortes import fechas_soporte
 from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, payroll_xlsx, payslip_pdf, payslips_zip, regalia_pdf, settlement_pdf
 from .deduction_services import finalize_payroll_obligations
 from .forms import (
+    tipos_quincenales,
     AcumuladoInicialRegaliaForm,
     AjusteRegaliaForm,
     AsignacionConceptoForm,
@@ -57,6 +58,7 @@ from .models import (
     NovedadNomina,
     ParametroLegalNomina,
     PeriodoNomina,
+    TipoNomina,
     PlantillaDocumentoRRHH,
     PrestamoEmpleado,
     RegaliaPascual,
@@ -105,25 +107,204 @@ def _operation_context(request, *, key=""):
 @login_required
 @gestion_humana_requerida("nomina.view_nomina")
 def dashboard(request):
-    periods = PeriodoNomina.objects.filter(empresa=_e(request)).select_related("tipo").order_by("-desde")
-    payrolls = Nomina.objects.filter(empresa=_e(request)).select_related("periodo__tipo").order_by("-periodo__desde")
+    periods = (PeriodoNomina.objects.filter(empresa=_e(request), tipo__empresa=_e(request))
+               .select_related("tipo", "nomina").filter(Q(nomina__isnull=True) | Q(nomina__empresa=_e(request)))
+               .order_by("-desde", "-pk"))
+    payrolls = Nomina.objects.filter(
+        empresa = _e(request), periodo__empresa=_e(request), periodo__tipo__empresa=_e(request)
+    ).select_related("periodo__tipo").order_by("-periodo__desde", "-pk")
     current = payrolls.first()
-    return render(request, "nomina/dashboard.html", {"periodos": periods, "nominas": payrolls, "nomina_actual": current})
+    return render(request, "nomina/dashboard.html", {
+        "periodos": periods, "nominas": payrolls, "nomina_actual": current,
+        "crear_periodo": _perm(request, "add_periodonomina"),
+    })
+
+
+def _perm(request, code):
+    return gestion_permitida(request, "nomina." + code)
+
+
+def _periodo(request, pk, *, lock=False):
+    qs = PeriodoNomina.objects.select_related("tipo").filter(empresa=_e(request), tipo__empresa=_e(request))
+    if lock:
+        qs = qs.select_for_update(of=("self",))
+    obj = get_object_or_404(qs, pk=pk)
+    if obj.empleados.exclude(empresa_id=obj.empresa_id).exists():
+        raise Http404
+    return obj
+
+
+def _corrida(period, *, lock=False):
+    qs = Nomina.objects.filter(periodo=period)
+    if qs.exclude(empresa_id=period.empresa_id).exists():
+        raise Http404
+    payroll = (qs.select_for_update() if lock else qs).first()
+    if payroll and payroll.detalles.exclude(empleado__empresa_id=period.empresa_id).exists():
+        raise Http404
+    return payroll
+
+
+def _bloqueo_edicion(period, payroll):
+    if period.estado != "ABIERTO":
+        return "El período ya no está abierto. Su calendario es de consulta."
+    if period.tipo.periodicidad.upper() != "QUINCENAL":
+        return "Este calendario es de otra frecuencia. El editor quincenal no lo modifica."
+    if payroll and payroll.estado != "BORRADOR":
+        return "El calendario quedó fijado al calcular. No se pueden editar las fechas de esa versión."
+    if period.fecha_pago_efectiva:
+        return "Existe una fecha histórica de pago; el calendario se conserva."
+    return ""
+
+
+def _edicion(request, period=None):
+    company = _e(request)
+    if not _perm(request, "view_nomina") or (period and not _perm(request, "view_periodonomina")):
+        raise PermissionDenied
+    if request.method == "POST":
+        # Serializa alta de plantilla y comprobación de solapes de una misma empresa.
+        type(company)._default_manager.select_for_update().get(pk=company.pk)
+    payroll = None
+    if period:
+        period = _periodo(request, period, lock=request.method == "POST")
+        payroll = _corrida(period, lock=request.method == "POST")
+        stop = _bloqueo_edicion(period, payroll)
+        if stop:
+            return HttpResponse(stop, status=409)
+    before = _fechas(period) if period else None
+    form = PeriodoForm(request.POST if request.method == "POST" else None, instance=period, empresa=company)
+    if request.method == "POST" and form.is_valid():
+        # ModelForm aplica los datos al objeto; el GET no abre una corrida ni un tercero.
+        if not period or form.has_changed():
+            obj = form.save()
+            _audit(request, obj, "Calendario de nómina actualizado." if period else "Período de nómina creado.",
+                   before = before or None, after=_fechas(obj))
+        else:
+            obj = period
+        messages.success(request, "Período guardado. No se ha realizado ningún pago.")
+        return redirect("nomina:periodo", pk=obj.pk)
+    return render(request, "nomina/periodo_form.html", {
+        "form": form, "periodo": period, "configurable": _perm(request, "add_tiponomina"),
+        "sin_tipos": not form.fields["tipo"].queryset.exists(),
+    })
+
+
+def _fechas(o):
+    return {k: str(getattr(o, k)) for k in ("tipo_id", "naturaleza", "ciclo", "quincena", "desde",
+                                          "hasta", "corte_novedades", "fecha_pago_prevista", "calendario_version")}
 
 
 @login_required
+@require_http_methods(["GET", "POST"])
 @gestion_humana_requerida("nomina.add_periodonomina")
 @transaction.atomic
 def periodo_crear(request):
-    form = PeriodoForm(request.POST or None, empresa=_e(request))
-    if request.method == "POST" and form.is_valid():
-        obj = form.save(commit=False)
-        obj.empresa = _e(request)
-        obj.save()
-        form.save_m2m()
-        _audit(request, obj, "Período de nómina creado.")
-        return redirect("nomina:dashboard")
-    return render(request, "rrhh/form.html", {"form": form, "titulo": "Crear período de nómina"})
+    return _edicion(request)
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+@gestion_humana_requerida("nomina.change_periodonomina")
+@transaction.atomic
+def periodo_editar(request, pk):
+    return _edicion(request, pk)
+
+
+@login_required
+@require_POST
+@gestion_humana_requerida("nomina.add_tiponomina")
+@transaction.atomic
+def configurar_quincenal(request):
+    if not _perm(request, "add_periodonomina") or not _perm(request, "view_nomina"):
+        raise PermissionDenied
+    if set(request.POST) - {"csrfmiddlewaretoken"}:
+        return HttpResponse("La plantilla y la empresa se determinan en el servidor.", status=400)
+    company = _e(request)
+    type(company)._default_manager.select_for_update().get(pk=company.pk)
+    qs = tipos_quincenales(company)
+    if not qs.exists():
+        kind = TipoNomina.objects.create(empresa=company, nombre="Salario mensual", periodicidad="QUINCENAL")
+        _audit(request, kind, "Configuración de nómina quincenal creada.", after={"periodicidad": "QUINCENAL"})
+    return redirect("nomina:periodo_crear")
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_nomina")
+def periodo(request, pk):
+    period = _periodo(request, pk)
+    payroll = _corrida(period)
+    locked = _bloqueo_edicion(period, payroll)
+    allowed = _acciones(request, period, payroll)
+    return render(request, "nomina/periodo.html", {
+        "periodo": period, "corrida": payroll, "acciones": allowed, "bloqueo": locked,
+        "editable": not locked and _perm(request, "change_periodonomina") and _perm(request, "view_periodonomina"),
+        "historica": period.fecha_pago_efectiva, "estado": period.estado,
+    })
+
+
+def _acciones(request, per, payroll):
+    actions = []
+    status = payroll.estado if payroll else None
+    if payroll and payroll.estado == "APROBADA" and per.estado in {"ABIERTO", "CERRADO"}:
+        if _perm(request, "change_nomina"):
+            actions.append(("cerrar", "Cerrar nómina"))
+        return actions
+    if per.estado != "ABIERTO" or per.fecha_pago_efectiva:
+        return actions
+    if status in (None, "BORRADOR", "CALCULADA") and _perm(request, "add_nomina"):
+        if not payroll:
+            actions.append(("borrador", "Guardar borrador"))
+        actions.append(("calcular", "Recalcular" if status == "CALCULADA" else "Calcular nómina"))
+    if _perm(request, "change_nomina"):
+        if (status == "CALCULADA" and not payroll.requiere_revision
+                and not payroll.incidencias_calculo.filter(bloqueante=True).exists()
+                and payroll.detalles.filter(empleado__empresa=per.empresa).exists()):
+            actions.append(("aprobar", "Aprobar nómina"))
+    return actions
+
+
+@login_required
+@gestion_humana_requerida("nomina.view_nomina")
+@transaction.atomic
+def accion_periodo(request, pk, accion):
+    per = _periodo(request, pk, lock=request.method == "POST")
+    payroll = _corrida(per, lock=request.method == "POST")
+    if accion not in ("borrador", "calcular", "aprobar", "cerrar"):
+        raise Http404
+    if not _perm(request, "change_nomina" if accion in ("aprobar", "cerrar") else "add_nomina"):
+        raise PermissionDenied
+    if accion not in dict(_acciones(request, per, payroll)):
+        return HttpResponse("Esta operación ya no está disponible. Consulte el período y su estado.", status=409)
+    expected = {"aprobar": "APROBADA", "cerrar": "CERRADA"}.get(accion, "")
+    if request.method == "POST":
+        if (set(request.POST) - {"csrfmiddlewaretoken", "estado", "version"}
+                or len(request.POST.getlist("estado")) > 1
+                or request.POST.get("estado", "") != expected):
+            return HttpResponse("Acción o estado incompatible.", status=400)
+        if request.POST.getlist("version") != [_version_periodo(per, payroll)]:
+            return HttpResponse("La nómina cambió. Revise los datos y confirme de nuevo.", status=409)
+        if expected:
+            return estado(request, payroll.pk)
+        if accion == "calcular":
+            return calcular(request, per.pk)
+        draft = Nomina.objects.create(empresa=_e(request), periodo=per, numero=f"NOM-{per.pk:06d}", estado="BORRADOR")
+        _audit(request, draft, "Borrador guardado sin cálculo.", after={"estado": draft.estado})
+        messages.success(request, "Borrador guardado. Calcule cuando termine de revisar el período.")
+        return redirect("nomina:periodo", pk=per.pk)
+    return render(request, "nomina/confirmacion.html", {
+        "titulo": dict(_acciones(request, per, payroll))[accion], "periodo": per, "corrida": payroll,
+        "accion": accion, "version": _version_periodo(per, payroll), "objetivo": expected,
+    })
+
+
+def _version_periodo(per, payroll):
+    # Un cálculo sustituye líneas. Detectar pestañas abiertas antes de recalcular.
+    import hashlib
+    from django.db.models import Max
+    latest = payroll.detalles.aggregate(ultimo=Max("pk"))["ultimo"] if payroll else None
+    values = (_fechas(per), list(per.empleados.order_by("pk").values_list("pk", flat=True)),
+            payroll.pk if payroll else None, payroll.estado if payroll else None,
+            payroll.snapshot_reglas if payroll else None, latest)
+    return hashlib.sha256(repr(values).encode()).hexdigest()
 
 
 @login_required
@@ -131,7 +312,14 @@ def periodo_crear(request):
 @gestion_humana_requerida("nomina.add_nomina")
 @transaction.atomic
 def calcular(request, periodo_id):
-    period = get_object_or_404(PeriodoNomina, empresa=_e(request), pk=periodo_id)
+    period = _periodo(request, periodo_id, lock=True)
+    current = _corrida(period, lock=True)
+    if (period.estado != "ABIERTO" or period.fecha_pago_efectiva
+            or (current and current.estado not in ("BORRADOR", "CALCULADA"))):
+        return HttpResponse("Período no abierto o nómina confirmada. No puede recalcular.", status=409)
+    if (set(request.POST) - {"estado", "version", "csrfmiddlewaretoken"}
+            or len(request.POST.getlist("estado")) > 1 or request.POST.get("estado")):
+        return HttpResponse("No se permite fijar valores o estados al calcular.", status=400)
     try:
         payroll = procesar_nomina(empresa=_e(request), periodo=period, usuario=request.user)
     except ValidationError as error:
@@ -146,10 +334,17 @@ def calcular(request, periodo_id):
 @gestion_humana_requerida("nomina.view_nomina")
 def detalle(request, pk):
     payroll = get_object_or_404(Nomina.objects.select_related("periodo__tipo"), empresa=_e(request), pk=pk)
-    details = payroll.detalles.select_related("empleado__puesto", "empleado__departamento").order_by("empleado__apellidos")
+    if payroll.periodo.empresa_id != _e(request).pk or payroll.periodo.tipo.empresa_id != _e(request).pk:
+        raise Http404
+    details = payroll.detalles.filter(empleado__empresa=_e(request)).select_related(
+        "empleado__puesto", "empleado__departamento", "obligacion_pago"
+    ).order_by("empleado__apellidos")
     return render(request, "nomina/detalle.html", {
         "nomina": payroll,
         "detalles": details,
+        "acciones": _acciones(request, payroll.periodo, payroll),
+        "puede_pagar": _perm(request, "registrar_pago_nomina"),
+        "puede_reconocer": _perm(request, "reconocer_obligacion_pago"),
         "incidencias": payroll.incidencias_calculo.select_related("empleado").order_by("empleado__apellidos", "codigo"),
         "resumen_quincenal": resumen_ciclo_quincenal(payroll),
         "versiones": historial_informes(payroll),
@@ -160,9 +355,13 @@ def detalle(request, pk):
 @gestion_humana_requerida("nomina.view_nomina")
 def empleado_detalle(request, pk, detalle_id):
     payroll = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
-    detail = get_object_or_404(DetalleNominaEmpleado.objects.select_related("empleado__puesto", "nomina__periodo"), nomina=payroll, pk=detalle_id)
+    detail = get_object_or_404(
+        DetalleNominaEmpleado.objects.select_related("empleado__puesto", "nomina__periodo"),
+        nomina = payroll, pk=detalle_id, empleado__empresa=_e(request),
+        nomina__periodo__empresa = _e(request), nomina__periodo__tipo__empresa=_e(request),
+    )
     obligation = ObligacionPagoNomina.objects.filter(
-        empresa=_e(request), detalle_nomina=detail
+        empresa = _e(request), detalle_nomina=detail
     ).prefetch_related("pagos__historial").first()
     return render(request, "nomina/empleado_detalle.html", {
         "nomina": payroll,
@@ -170,6 +369,8 @@ def empleado_detalle(request, pk, detalle_id):
         "lineas": detail.lineas.select_related("concepto"),
         "obligaciones": detail.aplicaciones_obligaciones.select_related("obligacion__concepto").order_by("obligacion__concepto__prioridad", "pk"),
         "obligacion_pago": obligation,
+        "puede_pagar": _perm(request, "registrar_pago_nomina"),
+        "puede_reconocer": _perm(request, "reconocer_obligacion_pago"),
     })
 
 
@@ -196,12 +397,12 @@ def _approved_version_is_current(payroll):
         return not snapshot.get("version")
     end = payroll.periodo.hasta
     selected = ParametroLegalNomina.objects.select_for_update().filter(
-        empresa=payroll.empresa, pk=snapshot["id"], version=snapshot.get("version"),
+        empresa = payroll.empresa, pk=snapshot["id"], version=snapshot.get("version"),
     ).first()
     if not selected:
         return False
     current = ParametroLegalNomina.objects.filter(
-        empresa=payroll.empresa, activo=True, vigente_desde__lte=end,
+        empresa = payroll.empresa, activo=True, vigente_desde__lte=end,
     ).filter(Q(vigente_hasta__isnull=True) | Q(vigente_hasta__gte=end)).order_by(
         "-vigente_desde", "-version"
     ).first()
@@ -214,12 +415,28 @@ def _approved_version_is_current(payroll):
 @transaction.atomic
 def estado(request, pk):
     obj = get_object_or_404(Nomina.objects.select_for_update(), empresa=_e(request), pk=pk)
+    # El permiso de cambio de la transición original no implica permiso de consulta.
     if obj.estado == "REVERSADA":
         return HttpResponse("Corrida revertida: solo se permite la consulta del histórico.", status=409)
+    if obj.periodo.empresa_id != _e(request).pk or obj.periodo.tipo.empresa_id != _e(request).pk:
+        raise Http404
+    # CERRADO bloquea edición y cálculo; no impide finalizar una nómina previamente aprobada.
+    if obj.periodo.estado != "ABIERTO" and not (
+        obj.estado == "APROBADA" and obj.periodo.estado == "CERRADO" and request.POST.get("estado") == "CERRADA"
+    ):
+        return HttpResponse("El período no está abierto.", status=409)
+    if (set(request.POST) - {"estado", "version", "csrfmiddlewaretoken"}
+            or len(request.POST.getlist("estado")) != 1):
+        return HttpResponse("Los importes y estados se validan en el servidor.", status=400)
     new = request.POST.get("estado", "").upper()
     transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA"}}
     if new not in transitions.get(obj.estado, set()):
         return HttpResponse("Transición no permitida.", status=400)
+    if (new == "APROBADA" and obj.periodo.tipo.periodicidad.upper() == "QUINCENAL"
+            and not obj.detalles.filter(empleado__empresa=obj.empresa).exists()):
+        return HttpResponse("No puede aprobar una corrida vacía.", status=409)
+    if obj.detalles.exclude(empleado__empresa_id=obj.empresa_id).exists():
+        raise Http404
     if new == "APROBADA" and not _approved_version_is_current(obj):
         return HttpResponse("La versión de parámetros cambió. Recalcule antes de aprobar.", status=409)
     if new == "APROBADA" and (obj.requiere_revision or obj.incidencias_calculo.filter(bloqueante=True).exists()):
@@ -739,7 +956,10 @@ def _service_error(request, error, redirect_name, **kwargs):
 @gestion_humana_requerida("nomina.reconocer_obligacion_pago")
 def reconocer_pago_nomina(request, pk, detalle_id):
     payroll = get_object_or_404(Nomina, empresa=_e(request), pk=pk)
-    detail = get_object_or_404(DetalleNominaEmpleado, nomina=payroll, pk=detalle_id)
+    detail = get_object_or_404(
+        DetalleNominaEmpleado, nomina=payroll, pk=detalle_id, empleado__empresa=_e(request),
+        nomina__periodo__empresa=_e(request), nomina__periodo__tipo__empresa=_e(request),
+    )
     try:
         obligation = ensure_payroll_obligation(context=_operation_context(request), detail=detail)
         obligation = recognize_obligation(context=_operation_context(request), obligation=obligation)
@@ -770,14 +990,22 @@ def reconocer_pago_regalia(request, pk):
 
 
 @login_required
+@require_http_methods(["GET", "POST"])
 @gestion_humana_requerida("nomina.registrar_pago_nomina")
 def pago_crear(request, obligation_id):
     obligation = get_object_or_404(
         ObligacionPagoNomina.objects.select_related(
             "moneda", "empleado", "detalle_nomina__nomina", "regalia"
         ),
-        pk=obligation_id, empresa=_e(request),
+        pk=obligation_id, empresa=_e(request), empleado__empresa=_e(request),
     )
+    if obligation.detalle_nomina_id:
+        payroll = obligation.detalle_nomina.nomina
+        if (payroll.empresa_id != obligation.empresa_id
+                or payroll.periodo.empresa_id != obligation.empresa_id
+                or payroll.periodo.tipo.empresa_id != obligation.empresa_id
+                or obligation.detalle_nomina.empleado_id != obligation.empleado_id):
+            raise Http404
     form = PagoNominaForm(
         request.POST or None, request.FILES or None, empresa=_e(request), obligacion=obligation,
         initial={"monto": obligation.saldo_pendiente, "fecha": timezone.localdate(),

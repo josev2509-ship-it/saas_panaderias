@@ -25,7 +25,7 @@ from tesoreria.models import (
     LineaExtractoBancario,
     MovimientoTesoreria,
 )
-from .payroll_calendar import validar_configuracion_periodo
+from .payroll_calendar import fin_de_ciclo, validar_configuracion_periodo
 
 
 class TenantForm(forms.ModelForm):
@@ -42,12 +42,19 @@ class TenantForm(forms.ModelForm):
                 field.queryset = field.queryset.filter(empresa=empresa)
 
 
+def tipos_quincenales(empresa):
+    """El asistente solo ofrece la frecuencia del circuito mensual en dos pagos."""
+    return PeriodoNomina._meta.get_field("tipo").related_model.objects.filter(
+        empresa=empresa, periodicidad__iexact="QUINCENAL"
+    ).exclude(nombre__regex=r"^\s*$").order_by("nombre", "pk")
+
+
 class PeriodoForm(TenantForm):
     class Meta:
         model = PeriodoNomina
         fields = (
             "tipo", "naturaleza", "empleados", "desde", "hasta", "ciclo", "quincena",
-            "corte_novedades", "fecha_pago_prevista", "fecha_pago_efectiva",
+            "corte_novedades", "fecha_pago_prevista",
             "calendario_version",
         )
         widgets = {
@@ -56,7 +63,6 @@ class PeriodoForm(TenantForm):
             "ciclo": forms.DateInput(attrs={"type": "date"}),
             "corte_novedades": forms.DateInput(attrs={"type": "date"}),
             "fecha_pago_prevista": forms.DateInput(attrs={"type": "date"}),
-            "fecha_pago_efectiva": forms.DateInput(attrs={"type": "date"}),
             "empleados": forms.CheckboxSelectMultiple,
         }
 
@@ -66,14 +72,55 @@ class PeriodoForm(TenantForm):
             empresa=self.empresa, estado="ACTIVO"
         ).order_by("apellidos", "nombres")
         self.fields["empleados"].label = "Grupo de empleados"
+        kind = self.fields["tipo"]
+        kind.label = "Tipo de nómina"
+        kind.queryset = tipos_quincenales(self.empresa)
+        kind.empty_label = "Seleccione el tipo quincenal"
+        self.fields["naturaleza"].label = "Clase de nómina"
+        self.fields["ciclo"].label = "Mes y año · primer día del mes"
+        self.fields["corte_novedades"].label = "Corte de novedades"
+        self.fields["fecha_pago_prevista"].label = "Pago previsto"
+        self.fields["quincena"].choices = [("", "Seleccione la quincena"), *PeriodoNomina.QUINCENAS]
+        self.fields["quincena"].coerce = int
+        for name in ("ciclo", "quincena", "corte_novedades", "fecha_pago_prevista"):
+            self.fields[name].required = True
+        for name in ("desde", "hasta", "ciclo", "corte_novedades", "fecha_pago_prevista"):
+            field = self.fields[name]
+            field.widget = forms.DateInput(format="%Y-%m-%d", attrs={"type": "date", "class": "form-control"})
+            field.input_formats = ["%Y-%m-%d"]
+        self.fields["calendario_version"].initial = "QUINCENAL-V1"
+        self.fields["calendario_version"].label = "Versión del calendario"
+        self.fields["calendario_version"].required = True
+        if self.instance.pk and self.instance.tipo_id:
+            self.fields["tipo"].disabled = True
+            self.fields["naturaleza"].disabled = True
 
     def clean(self):
         cleaned = super().clean()
         instance = self.instance
+        for key in ("fecha_pago_efectiva", "estado", "empresa", "empresa_id", "periodicidad", "nomina", "nomina_id"):
+            if key in self.data:
+                self.add_error(None, "La empresa, el estado y la fecha efectiva no se asignan al período.")
+                break
+        if hasattr(self.data, "getlist"):
+            for key in self.Meta.fields:
+                if key != "empleados" and len(self.data.getlist(self.add_prefix(key))) > 1:
+                    self.add_error(key, "Envíe un solo valor para este campo.")
+        if instance.pk and any(
+            k in self.data and self.data[k] != str(getattr(instance, attr))
+            for k, attr in (("tipo", "tipo_id"), ("naturaleza", "naturaleza"))
+        ):
+            self.add_error(None, "El tipo y la clase del período no son editables.")
         for field in self.Meta.fields:
             if field != "empleados" and field in cleaned:
                 setattr(instance, field, cleaned[field])
         instance.empresa = self.empresa
+        if not self.errors and instance.ciclo:
+            last = fin_de_ciclo(instance.ciclo)
+            if instance.quincena == 1 and (instance.desde != instance.ciclo or instance.hasta == last):
+                self.add_error("hasta", "La primera quincena debe iniciar el día 1 y reservar días para la segunda.")
+            if instance.quincena == 2 and (instance.desde == instance.ciclo or instance.hasta != last):
+                self.add_error("hasta", "La segunda quincena debe terminar el último día del mes y dejar días para la primera.")
         try:
             validar_configuracion_periodo(instance, empleados=cleaned.get("empleados"))
         except ValidationError as exc:
@@ -240,15 +287,16 @@ class AjusteRegaliaForm(forms.Form):
 
 class PagoNominaForm(forms.Form):
     monto = forms.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
-    fecha = forms.DateField(widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
-    metodo = forms.ChoiceField(choices=PagoNomina.METODOS)
+    fecha = forms.DateField(label="Fecha efectiva del pago", input_formats=["%Y-%m-%d"],
+                            widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
+    metodo = forms.ChoiceField(choices=PagoNomina.METODOS, label="Método de pago")
     cuenta = forms.ModelChoiceField(queryset=CuentaBancariaEmpresa.objects.none(), required=False)
     caja = forms.ModelChoiceField(queryset=Caja.objects.none(), required=False)
     movimiento_existente = forms.ModelChoiceField(
         queryset=MovimientoTesoreria.objects.none(), required=False,
         help_text="Use esta opción solo cuando el egreso ya fue registrado en Tesorería.",
     )
-    referencia = forms.CharField(max_length=100, required=False)
+    referencia = forms.CharField(max_length=100, required=False, label="Referencia del pago")
     clave_idempotencia = forms.CharField(max_length=180, widget=forms.HiddenInput)
     soporte = forms.FileField(required=False)
 
@@ -283,6 +331,13 @@ class PagoNominaForm(forms.Form):
 
     def clean(self):
         data = super().clean()
+        if any(key in self.data for key in ("empresa","empresa_id","obligacion","obligacion_id","estado",
+                                           "fecha_pago_efectiva","saldo_pendiente","importe_pagado","nomina")):
+            raise ValidationError("La empresa y los saldos no se asignan desde el formulario.")
+        if hasattr(self.data, "getlist") and any(
+            len(self.data.getlist(self.add_prefix(key))) > 1 for key in self.fields
+        ):
+            raise ValidationError("No se admiten instrucciones de pago repetidas.")
         account, cash, movement = data.get("cuenta"), data.get("caja"), data.get("movimiento_existente")
         selected = sum(bool(item) for item in (account, cash, movement))
         if selected != 1:

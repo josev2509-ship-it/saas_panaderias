@@ -1,0 +1,5 @@
+<div class="bar" aria-label="Acciones disponibles">
+  {% for slug,etiqueta in acciones %}
+    <a class="ds-btn{% if not forloop.last %} ds-btn--secondary{% endif %}" href="{% url 'nomina:accion_periodo' periodo.pk slug %}">{{ etiqueta }}</a>
+  {% endfor %}
+</div>

@@ -1,5 +1,23 @@
 {% extends "base.html" %}{% load humanize %}{% block content %}
 <section class="el-page"><header class="el-page-header"><div><nav class="el-breadcrumbs">Nómina / Pagos</nav><h1>Registrar pago</h1><p>{{ obligacion.empleado }} · {{ obligacion.get_origen_tipo_display }}</p></div></header>
 <div class="ds-kpi-grid"><article class="ds-kpi"><span>Reconocido</span><strong>RD$ {{ obligacion.importe_reconocido|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pagado</span><strong>RD$ {{ obligacion.importe_pagado|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Pendiente</span><strong>RD$ {{ obligacion.saldo_pendiente|floatformat:2|intcomma }}</strong></article></div>
-<article class="ds-card"><p class="ds-help">El pago directo crea un egreso real en tesorería. Si el egreso ya existe, selecciónelo y no se generará otro.</p><form method="post" enctype="multipart/form-data">{% csrf_token %}{{ form.as_p }}<button class="ds-btn" type="submit">Registrar pago efectivo</button></form></article></section>
+{% include 'nomina/_estilo_periodo.html' %}
+<div class="pay-ui">
+  <div class="note">Seleccione la fecha del egreso real. El importe puede ser parcial y no puede exceder el saldo pendiente.
+    Si ya existe el egreso en Tesorería, vincúlelo en lugar de crear uno nuevo.</div>
+  <article class="panel">
+    <h2>Datos del desembolso</h2>
+    <form method="post" enctype="multipart/form-data">{% csrf_token %}
+      {% for hidden in form.hidden_fields %}{{ hidden }}{{ hidden.errors }}{% endfor %}
+      {% if form.errors %}<div role="alert">No se registró el pago. Revise los datos y la disponibilidad de la cuenta. {{ form.non_field_errors }}</div>{% endif %}
+      <div class="cols">{% for field in form.visible_fields %}
+        {% include "nomina/_campo_periodo.html" with campo=field nota=field.help_text %}
+      {% endfor %}</div>
+      <p class="desc">Confirme solo una vez verificados el monto, la fecha y el origen de fondos. Se conserva el comprobante del movimiento.</p>
+      <div class="bar"><button class="ds-btn" type="submit">Registrar pago efectivo</button>
+        <a class="ds-btn ds-btn--secondary" href="{% if obligacion.detalle_nomina_id %}{% url 'nomina:empleado_detalle' obligacion.detalle_nomina.nomina_id obligacion.detalle_nomina_id %}{% else %}{% url 'nomina:dashboard' %}{% endif %}">Cancelar</a>
+      </div>
+    </form>
+  </article>
+</div></section>
 {% endblock %}

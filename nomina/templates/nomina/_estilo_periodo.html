@@ -1,0 +1,31 @@
+<style>
+.pay-ui {width:100%;max-width:1100px;margin:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding-bottom:2rem}
+/* Los formularios anidados no deben encogerse al ancho mínimo de una columna. */
+.ds-main form.pay-ui,.ds-main .pay-ui form{width:100%;min-width:0;justify-self:stretch}
+.ds-main .pay-ui form .bar{position:static!important;inset:auto!important;box-shadow:none;margin-top:1rem}
+.pay-ui fieldset{min-inline-size:0;width:100%}
+.pay-ui fieldset>legend{max-width:100%;white-space:normal}
+.pay-ui fieldset label[for]::after{content:none!important}
+.pay-ui * {min-width:0;box-sizing:border-box}
+.pay-ui h1,.pay-ui h2,.pay-ui p {margin:0;line-height:1.45}
+.pay-ui h1 {font-size:clamp(1.45rem,3vw,1.95rem);letter-spacing:-.025em}
+.pay-ui h2,.pay-ui legend{font-weight:700;font-size:1.08rem}
+.pay-ui .desc,.pay-ui small{color:#50627a;display:block;line-height:1.5;margin:.34rem 0}
+.pay-ui .badge-state{display:inline-block;border-radius:6px;background:#e2f4ed;color:#13584d;padding:.26rem .58rem}
+.pay-ui .panel,.pay-ui fieldset{border:1px solid #d3dfe9;border-radius:12px;background:var(--ds-surface,#fff);padding:clamp(14px,2.2vw,26px);margin:0}
+.pay-ui .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:15px}
+.pay-ui .cols label{display:block;font-weight:600;font-size:.89rem;margin-bottom:6px}
+.pay-ui .cols :is(select,input:not([type=checkbox])){display:block;width:100%;max-width:100%;min-height:44px;font:inherit;padding:9px 11px;border:1px solid #acbed1;border-radius:7px;background:#fff;color:#142639}
+.pay-ui :is(input,select,button,a):focus-visible{outline:3px solid #528cdc;outline-offset:2px}
+.pay-ui .errorlist,.pay-ui [role=alert]{color:#972f24;overflow-wrap:anywhere;margin:.45em 0}
+.pay-ui .errorlist{padding-left:18px}
+.pay-ui .bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.pay-ui .choice{font-weight:600;padding:14px 16px;border:1px solid #b9cbe0;border-radius:8px;text-decoration:none;color:#12498a}
+.pay-ui .choice:hover,.pay-ui .choice:focus{text-decoration:underline;background:#f1f7ff}
+.pay-ui .note{border-left:4px solid #226b93;padding:14px;background:#eef6fd;color:#183850;line-height:1.5}
+.pay-ui .ds-btn{min-height:43px;white-space:normal;justify-content:center}
+.pay-ui .staff>div{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(238px,100%),1fr));gap:10px}
+.pay-ui .staff label{display:flex;gap:10px;align-items:center;overflow-wrap:anywhere;padding:.4rem;background:#f6f9fc;border-radius:8px;color:#14384b}
+.pay-ui input[type=checkbox]{width:1.2rem;height:1.2rem;flex:none}
+@media(max-width:600px){.pay-ui .bar>*{width:100%}.pay-ui .cols input,.pay-ui .cols select{font-size:16px}}
+</style>

@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+{% include "nomina/_estilo_periodo.html" %}
+<section class="el-page pay-ui">
+  <div><a href="{% url 'nomina:dashboard' %}">Nómina</a> / Períodos
+    <h1>{% if periodo %}Editar período{% else %}Crear período de nómina{% endif %}</h1>
+    <p class="desc">Salario mensual · Pago quincenal. El período organiza las fechas. La nómina se calcula después.</p>
+  </div>
+  {% if sin_tipos %}
+    <article class="panel"><h2>Falta configurar el tipo de nómina</h2>
+      <p class="desc">Esta empresa aún no tiene una plantilla de pago quincenal disponible.</p>
+      {% if configurable %}
+        <form method="post" action="{% url 'nomina:configurar_quincenal' %}">{% csrf_token %}
+          <button type="submit" class="ds-btn">Configurar pago quincenal</button>
+        </form><small>Solo se crea la plantilla de esta empresa. No genera períodos ni movimientos.</small>
+      {% else %}
+        <p role="alert">Solicite al administrador de su empresa que configure el tipo quincenal en Nómina → Crear período.</p>
+      {% endif %}
+      <a href="{% url 'nomina:dashboard' %}">Volver a nómina</a>
+    </article>
+  {% else %}
+    <form method="post" class="pay-ui" id="calendario-nomina" novalidate>{% csrf_token %}
+      {% if form.errors %}<div class="note" role="alert">No se guardó el período. Revise los campos indicados. {{ form.non_field_errors }}</div>{% endif %}
+      <fieldset><legend>1 · Tipo y ciclo de devengo</legend>
+        <div class="cols">
+          {% include 'nomina/_campo_periodo.html' with campo=form.tipo nota="Frecuencia de pago: Quincenal." %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.naturaleza %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.ciclo nota="Elija el día 1 para identificar el mes de salario." %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.quincena %}
+        </div>
+      </fieldset>
+      <fieldset><legend>2 · Calendario quincenal</legend>
+        <div class="cols">
+          {% include 'nomina/_campo_periodo.html' with campo=form.desde %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.hasta %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.corte_novedades nota="Último día para incluir novedades." %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.fecha_pago_prevista nota="La fecha efectiva se elige al registrar cada pago." %}
+          {% include 'nomina/_campo_periodo.html' with campo=form.calendario_version %}
+        </div>
+        <p class="desc">Las dos quincenas deben cubrir el mes sin huecos ni solapes. Revise el corte y el pago sugeridos.</p>
+      </fieldset>
+      <fieldset><legend>3 · Grupo de empleados</legend>
+        <p class="desc">Sin selección se incluyen todos los empleados elegibles. Verifique salario mensual y frecuencia de pago quincenal en sus fichas.</p>
+        <div class="staff">{{ form.empleados }}{{ form.empleados.errors }}</div>
+        {% if not form.empleados.field.queryset.exists %}<p>Aún no hay personal activo. Debe registrarlo antes de calcular.</p>{% endif %}
+      </fieldset>
+      <p class="note">Primero guarde el período. Después podrá guardar el borrador o calcular. Este paso no genera pagos.</p>
+      <div class="bar">
+        <button type="submit" class="ds-btn">{% if periodo %}Guardar cambios{% else %}Guardar período{% endif %}</button>
+        <a class="ds-btn ds-btn--secondary" href="{% if periodo %}{% url 'nomina:periodo' periodo.pk %}{% else %}{% url 'nomina:dashboard' %}{% endif %}">Cancelar</a>
+      </div>
+    </form>
+    <script>
+    (() => {
+      const form = document.getElementById('calendario-nomina');
+      const { ciclo, quincena, desde, hasta, corte_novedades, fecha_pago_prevista } = form.elements;
+      const suggested = new Map();
+      function propose() {
+        if (!ciclo.value || !quincena.value) return;
+        const [y,m] = ciclo.value.split('-').map(Number);
+        const last = new Date(Date.UTC(y,m,0)).getUTCDate();
+        const day = d => ciclo.value.slice(0,8)+String(d).padStart(2,'0');
+        const first = quincena.value === '1';
+        const end = day(first ? 15 : last);
+        for (const [input,value] of [[desde,day(first?1:16)],[hasta,end],[corte_novedades,end],[fecha_pago_prevista,end]]) {
+          if (input.value && suggested.get(input)!==input.value) continue;
+          input.value=value;
+          suggested.set(input,value);
+        }
+      }
+      ciclo.addEventListener('change',propose);
+      quincena.addEventListener('change',propose);
+    })();
+    </script>
+  {% endif %}
+</section>
+{% endblock %}
