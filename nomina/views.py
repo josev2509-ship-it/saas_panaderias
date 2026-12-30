@@ -23,6 +23,7 @@ from documentos.models import TipoDocumento
 from documentos.services import crear_documento_asociado
 from core.application.operation_context import OperationContext
 
+from .cortes import fechas_soporte
 from .documents import employee_document_pdf, loan_statement_pdf, payroll_pdf, payroll_xlsx, payslip_pdf, payslips_zip, regalia_pdf, settlement_pdf
 from .deduction_services import finalize_payroll_obligations
 from .forms import (
@@ -644,6 +645,8 @@ def regalia_detalle(request, pk):
     return render(request, "nomina/regalia_detalle.html", {
         "obj": item,
         "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
+        "revision_historica": check_internal_consistency(obligation) if obligation and obligation.reconocida_en
+        and request.user.has_perm("nomina.view_pagonomina") else None,
         "obligacion_pago": obligation,
         "ajuste": AjusteRegaliaForm(initial={
             "importe_anterior": obligation.importe_reconocido, "fecha": timezone.localdate(),
@@ -804,6 +807,7 @@ def pago_detalle(request, pk):
         pk=pk, empresa=_e(request),
     )
     return render(request, "nomina/pago_detalle.html", {
+        "cronologia": fechas_soporte(payment) if payment.obligacion.regalia_id else None,
         "pago": payment,
         "control": check_internal_consistency(payment.obligacion),
         "reversion_form": ReversionPagoNominaForm(),

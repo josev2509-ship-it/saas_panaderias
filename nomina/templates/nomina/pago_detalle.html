@@ -7,7 +7,10 @@
 <section class="ds-card">
   <h2>Regalía · cobertura por fecha contable</h2>
   <p>Aprobación: {{ pago.obligacion.regalia.aprobado_en|date:"d/m/Y H:i" }} · Registro del reconocimiento: {{ pago.obligacion.reconocida_en|date:"d/m/Y H:i" }}.</p>
-  <p>Registro del pago: {{ pago.registrado_en|date:"d/m/Y H:i" }} · Tesorería: {{ pago.movimiento_tesoreria.fecha|date:"d/m/Y" }}. No acredita la fecha valor del extracto.</p>
+  <p>Registro del pago: {{ pago.registrado_en|date:"d/m/Y H:i" }} · Fecha efectiva: {{ pago.fecha|date:"d/m/Y" }} · Tesorería: {{ pago.movimiento_tesoreria.fecha|date:"d/m/Y" }}.</p>
+  {% if cronologia %}<p>Diario #{{ pago.asiento_pago_id }} · Fecha del extracto: {{ cronologia.extracto|date:"d/m/Y"|default:"Sin confirmar" }} (no implica fecha valor).
+    {% if pago.movimiento_reverso_id %}Retorno en Tesorería: {{ pago.movimiento_reverso.fecha|date:"d/m/Y" }} · Contrapartida #{{ pago.asiento_reverso_id }}: {{ cronologia.retorno|date:"d/m/Y" }}.{% endif %}
+    {{ cronologia.aviso }}</p>{% endif %}
   <div style="overflow-x:auto"><table class="table"><thead><tr><th>Fecha</th><th>Pasivo acumulado</th><th>Aplicado neto</th><th>Saldo</th></tr></thead>
   <tbody>{% for row in control.cortes %}<tr><td>{{ row.fecha|date:"d/m/Y" }}</td><td>{{ row.reconocido|floatformat:2|intcomma }}</td><td>{{ row.aplicado|floatformat:2|intcomma }}</td><td>{{ row.saldo|floatformat:2|intcomma }}</td></tr>{% endfor %}</tbody></table></div>
   <p>Reconstrucción según el diario. Los saldos negativos requieren revisión documentada, no otro egreso ni un anticipo automático.</p>

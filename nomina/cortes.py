@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db.models import Q
+from django.utils import timezone
 
 from auditoria.models import EventoAuditoria
 from contabilidad.models import AsientoContable
@@ -39,13 +40,11 @@ def cortes_regalia(obligation, fechas, *, bloquear=False):
         sources = sources.select_for_update(of=("self",))
     events = []
     for entry in sources.order_by("pk"):
-        amount = entry.total_credito
-        if entry.origen_tipo == "AJUSTE_REGALIA":
-            # El sentido está en la línea del pasivo, no en el texto del ajuste.
-            amount = sum((x.credito - x.debito for x in entry.lineas.all()
-                          if x.cuenta.tipo == "PASIVO" and x.cuenta.empresa_id == obligation.empresa_id), ZERO)
-        elif entry.origen_tipo == "REGALIA_RECONOCIMIENTO":
-            amount = obligation.diferencia_reconocida
+        # Provisión, reconocimiento y rectificaciones: solo la contrapartida del pasivo.
+        amount = sum((x.credito - x.debito for x in entry.lineas.all()
+                      if x.cuenta.tipo == "PASIVO" and x.cuenta.empresa_id == obligation.empresa_id), ZERO)
+        if entry.origen_tipo == "REGALIA_RECONOCIMIENTO" and amount != obligation.diferencia_reconocida:
+            raise ValidationError("El pasivo del diario no corresponde al reconocimiento.")
         events.append((entry.fecha, entry.pk, amount, ZERO))
         if entry.estado == "REVERSADO":
             reverse = entry.reversion.asiento_reversion
@@ -60,7 +59,10 @@ def cortes_regalia(obligation, fechas, *, bloquear=False):
     )}
     for p in payments:
         original = entries.get(p.asiento_pago_id)
-        if not original or original.fecha != p.fecha:
+        if (not original or original.fecha != p.fecha
+                or original.estado == "REVERSADO" and p.estado != "REVERSADO"
+                or original.origen_tipo not in ("PAGO_REGALIA", "MOVIMIENTO_TESORERIA")
+                or original.origen_id != str(p.pk if original.origen_tipo == "PAGO_REGALIA" else p.movimiento_tesoreria_id)):
             raise ValidationError("El pago de regalía no concilia con su fecha contable.")
         events.append((original.fecha, original.pk, ZERO, p.monto))
         if p.estado == "REVERSADO":
@@ -71,8 +73,7 @@ def cortes_regalia(obligation, fechas, *, bloquear=False):
                 events.append((reverse.fecha, reverse.pk, ZERO, -p.monto))
             elif p.metodo == "MOVIMIENTO_EXISTENTE" and p.reversado_en:
                 # Desvinculación, no un retorno del dinero al banco.
-                from django.utils.timezone import localdate
-                events.append((localdate(p.reversado_en), original.pk, ZERO, -p.monto))
+                events.append((timezone.localtime(p.reversado_en).date(), original.pk, ZERO, -p.monto))
             else:
                 raise ValidationError("Reversión de regalía sin asiento de contrapartida.")
     rows = []
@@ -85,6 +86,25 @@ def cortes_regalia(obligation, fechas, *, bloquear=False):
                 paid += application
         rows.append({"fecha": day, "reconocido": debt, "aplicado": paid, "saldo": debt - paid})
     return rows
+
+
+def fechas_soporte(payment):
+    entry = AsientoContable.objects.filter(
+        pk=payment.asiento_reverso_id, empresa_id=payment.empresa_id,
+        moneda_id=payment.moneda_id, origen_tipo="REVERSION", origen_id=str(payment.asiento_pago_id),
+    ).first()
+    match = payment.movimiento_tesoreria
+    dates = []
+    if match and match.conciliado and match.cuenta_id and match.empresa_id == payment.empresa_id:
+        dates = list(match.lineas_extracto.filter(
+            estado="CONCILIADA", importacion__empresa_id=payment.empresa_id,
+            importacion__cuenta_id=match.cuenta_id,
+        ).values_list("fecha", flat=True)[:2])
+    warning = ""
+    if entry and payment.movimiento_reverso_id and entry.fecha != payment.movimiento_reverso.fecha:
+        warning = "El retorno histórico y el diario difieren de fecha; coteje el soporte, no rectifique el original."
+    return dict(extracto=dates[0] if len(dates) == 1 else None, retorno=entry.fecha if entry else None,
+                aviso=warning)
 
 
 def validar_cobertura(obligation, day, amount):

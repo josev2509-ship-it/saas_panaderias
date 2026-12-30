@@ -587,6 +587,16 @@ def register_payment(
         if (prior_entry.moneda_id != obligation.moneda_id or prior_entry.total_debito != movement.monto
                 or prior_entry.total_credito != movement.monto):
             raise ValidationError("El asiento previo no concilia con el egreso.")
+        if obligation.regalia_id:
+            accounts = _rule_accounts(context, "REGALIA_RECONOCIMIENTO", ("pasivo_regalia",))
+            applied_debit = sum((i.debito - i.credito for i in prior_entry.lineas.filter(
+                cuenta=accounts["pasivo_regalia"]
+            )), ZERO)
+            if applied + amount > applied_debit:
+                raise ValidationError("El egreso previo no aplicó el importe al pasivo de regalía.")
+        if (prior_entry.diario.empresa_id != context.empresa.pk or prior_entry.periodo.empresa_id != context.empresa.pk
+                or prior_entry.periodo.estado != "ABIERTO"):
+            raise ValidationError("El período de origen no permite aplicaciones.")
         if prior_entry.fecha != movement.fecha:
             raise ValidationError("La fecha del asiento no concilia con el egreso.")
         payment.asiento_pago_id = prior_entry.pk

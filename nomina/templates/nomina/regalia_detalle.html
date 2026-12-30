@@ -9,6 +9,10 @@
   <p>Último pago efectivo: {{ obligacion_pago.fecha_ultimo_pago|date:"d/m/Y"|default:"Sin pagos" }} ·
     Reversado: RD$ {{ obligacion_pago.importe_reversado|floatformat:2|intcomma }}.</p>
   {% if obligacion_pago.estado == "EXCESO" %}<p>El exceso no genera una deuda ni un descuento automático.</p>{% endif %}
+  {% for aviso in revision_historica.incidencias %}
+    <p class="ds-alert ds-alert--warning">{{ aviso }}</p>
+  {% endfor %}
+  {% if revision_historica.cortes %}<p>Consulte la cobertura por fecha contable en el detalle de los pagos.</p>{% endif %}
   {% if ajuste %}
   <details><summary>Ajustar derecho reconocido</summary>
     <p>Registra solo la diferencia contable. Conserve la referencia para reintentos.</p>
