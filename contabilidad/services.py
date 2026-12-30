@@ -61,11 +61,23 @@ def reabrir_periodo(*, context, periodo, motivo):
 
 
 @transaction.atomic
-def revertir_asiento(*, context, asiento, motivo):
+def revertir_asiento(*, context, asiento, motivo, remesa=None):
     asiento = AsientoContable.objects.select_for_update().get(pk=asiento.pk, empresa=context.empresa)
     previa = ReversionContable.objects.filter(asiento_origen=asiento).first()
     if previa:
         return previa.asiento_reversion
+    if asiento.origen_tipo in {"REMESA_NOMINA", "NOMINA_RECONOCIMIENTO"}:
+        # No deshacer solo una mitad ni liberar un devengo con cuotas ya transferidas.
+        from nomina.models import ObligacionPagoNomina, RemesaNomina
+        if asiento.origen_tipo == "REMESA_NOMINA":
+            if (not isinstance(remesa, RemesaNomina) or str(remesa.pk) != asiento.origen_id
+                    or remesa.asiento_id != asiento.pk or remesa.empresa_id != context.empresa.pk
+                    or not context.usuario.has_perm("nomina.revertir_remesa")):
+                raise ValidationError("Revierta la remesa desde la obligación de nómina, no solo el diario.")
+        elif ObligacionPagoNomina.objects.filter(
+            empresa=context.empresa, asiento_reconocimiento_id=asiento.pk,
+        ).exists():
+            raise ValidationError("Devengo aplicado a nómina. Revise pagos, remesas y cuotas en el origen.")
     if asiento.estado != "CONTABILIZADO" or asiento.periodo.estado != "ABIERTO":
         raise ValidationError("Solo se revierten asientos contabilizados en periodos abiertos.")
     lineas = [{"cuenta": x.cuenta, "debito": x.credito, "credito": x.debito, "descripcion": f"Reversión: {x.descripcion}", "dimensiones": x.dimensiones} for x in asiento.lineas.select_related("cuenta")]

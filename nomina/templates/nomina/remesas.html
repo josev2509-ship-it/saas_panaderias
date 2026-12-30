@@ -1,0 +1,47 @@
+{% extends "base.html" %}{% load humanize %}
+{% block content %}
+<section class="el-page">
+  <header class="el-page-header"><div>
+    <nav class="el-breadcrumbs"><a href="{% url 'nomina:empleado_detalle' origen.detalle_nomina.nomina_id origen.detalle_nomina_id %}">Nómina {{ origen.detalle_nomina.nomina.numero }}</a> / Obligación #{{ origen.pk }}</nav>
+    <h1>Remesas a terceros</h1>
+    <p>{{ origen.empleado }} · {{ origen.detalle_nomina.nomina.periodo }} · {{ origen.moneda.moneda.codigo }}</p>
+  </div></header>
+  <div class="ds-kpi-grid">
+    <article class="ds-kpi"><span>Neto pagado al empleado</span><strong>{{ origen.importe_pagado|floatformat:2|intcomma }}</strong></article>
+    <article class="ds-kpi"><span>Neto pendiente</span><strong>{{ origen.saldo_pendiente|floatformat:2|intcomma }}</strong></article>
+    <article class="ds-kpi"><span>Pendiente a terceros</span><strong>{% if aviso %}Revisar{% else %}{{ pendiente|floatformat:2|intcomma }}{% endif %}</strong></article>
+  </div>
+  <p>Registre solo egresos efectivos con referencia bancaria. Una orden pendiente no es un pago.</p>
+  {% if aviso %}<div class="ds-alert ds-alert--warning">{{ aviso }}</div>{% endif %}
+  {% for row in partidas %}
+  <article class="ds-card">
+    <h2>{{ row.concepto|title }} · {{ row.linea.cuenta.codigo }} · {{ row.tercero.razon_social|default:"Destino por configurar" }}</h2>
+    <p>Devengo #{{ row.linea.asiento_id }} · Original {{ row.linea.credito|floatformat:2|intcomma }} · Remitido {{ row.aplicado|floatformat:2|intcomma }} · <strong>Pendiente {{ row.pendiente|floatformat:2|intcomma }}</strong></p>
+    {% if row.aviso %}<p class="ds-alert ds-alert--warning">{{ row.aviso }}</p>{% endif %}
+    {% if row.form %}<form method="post">{% csrf_token %}
+      <input type="hidden" name="partida" value="{{ row.linea.pk }}">
+      {% for hidden in row.form.hidden_fields %}{{ hidden }}{% endfor %}
+      {{ row.form.non_field_errors }}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:1rem">
+        {% for field in row.form.visible_fields %}<div style="min-width:0">{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+      </div>
+      <button type="submit" class="ds-btn ds-btn--primary">Registrar remesa</button>
+    </form>{% endif %}
+  </article>
+  {% endfor %}
+  <h2>Aplicaciones y reversos</h2>
+  {% for r in historial %}
+  <article class="ds-card" style="overflow-wrap:anywhere">
+    <h3>#{{ r.pk }} · {{ r.acreedor.razon_social }} · {{ r.monto|floatformat:2|intcomma }}</h3>
+    <p>{{ r.fecha|date:"d/m/Y" }} · {{ r.referencia }} · Línea {{ r.linea_id }} · Egreso {{ r.egreso_id }} · Asiento {{ r.asiento_id }} · Registró {{ r.usuario }}</p>
+    <a class="ds-btn" href="{% url 'nomina:remesa_pdf' r.pk %}">Comprobante original · PDF</a>
+    {% if r.retorno_id %}<p>Revertida · {{ r.contrapartida.fecha|date:"d/m/Y" }} · Retorno {{ r.retorno_id }} · Asiento {{ r.contrapartida_id }} · {{ r.revertida_por }} · {{ r.motivo }}</p>
+    {% elif revertir %}<details><summary>Revertir remesa</summary>
+    <form method="post" action="{% url 'nomina:remesa_revertir' r.pk %}">{% csrf_token %}
+      <label>Motivo documentado <input name="motivo" minlength="5" maxlength="200" required></label>
+      <button type="submit" class="ds-btn ds-btn--danger">Confirmar reversión</button>
+    </form></details>{% endif %}
+  </article>
+  {% empty %}<p>Aún no se han aplicado remesas.</p>{% endfor %}
+</section>
+{% endblock %}

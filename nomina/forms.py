@@ -275,6 +275,8 @@ class PagoNominaForm(forms.Form):
         )
         self.fields["movimiento_existente"].queryset = self.fields["movimiento_existente"].queryset.exclude(
             referencia__startswith="PAGO_NOMINA:"
+        ).exclude(referencia__startswith="REMESA_NOMINA:").exclude(
+            remesa_nomina__isnull=False
         ).exclude(aplicaciones_pago_nomina__origen="GENERADO")
         for field in self.fields.values():
             field.widget.attrs.setdefault("class", "form-control")

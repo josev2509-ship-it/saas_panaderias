@@ -512,6 +512,7 @@ def register_payment(
             "cuenta__moneda", "caja__moneda"
         ).get(pk=existing_movement.pk, empresa=context.empresa, tipo="EGRESO")
         if (existing_movement.referencia.startswith(("PAGO_NOMINA:", "REMESA_NOMINA:"))
+                or hasattr(existing_movement, "remesa_nomina")
                 or existing_movement.aplicaciones_pago_nomina.filter(origen="GENERADO").exists()
                 or MovimientoTesoreria.objects.filter(
                     empresa=context.empresa, referencia=f"REVERSO_EGRESO:{existing_movement.referencia}"

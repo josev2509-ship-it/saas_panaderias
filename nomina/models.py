@@ -729,6 +729,53 @@ class HistorialPagoNomina(models.Model):
         ordering = ("fecha", "pk")
 
 
+class RemesaNomina(Base):
+    """Aplicación a un único crédito del devengo; no reduce el neto del empleado."""
+    obligacion = models.ForeignKey(ObligacionPagoNomina, on_delete=models.PROTECT, related_name="remesas")
+    linea = models.ForeignKey("contabilidad.LineaAsientoContable", on_delete=models.PROTECT, related_name="remesas")
+    concepto = models.CharField(max_length=24)
+    acreedor = models.ForeignKey("compras.Proveedor", on_delete=models.PROTECT)
+    cuenta = models.ForeignKey("tesoreria.CuentaBancariaEmpresa", on_delete=models.PROTECT)
+    monto = models.DecimalField(max_digits=18, decimal_places=2)
+    fecha = models.DateField()
+    referencia = models.CharField(max_length=80)
+    clave = models.UUIDField()
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    egreso = models.OneToOneField("tesoreria.MovimientoTesoreria", on_delete=models.PROTECT, null=True,
+                                  related_name="remesa_nomina")
+    asiento = models.OneToOneField("contabilidad.AsientoContable", on_delete=models.PROTECT, null=True,
+                                   related_name="remesa_nomina")
+    retorno = models.OneToOneField("tesoreria.MovimientoTesoreria", on_delete=models.PROTECT, null=True,
+                                   related_name="retorno_nomina")
+    contrapartida = models.OneToOneField("contabilidad.AsientoContable", on_delete=models.PROTECT,
+                                        null=True, related_name="reverso_remesa")
+    revertida_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                     related_name="+", null=True)
+    revertida_en = models.DateTimeField(null=True)
+    motivo = models.CharField(max_length=200, blank=True)
+    comprobante = models.BinaryField(editable=False, default=bytes)
+    sha256 = models.CharField(max_length=64, editable=False)
+
+    class Meta:
+        default_permissions = ("view",)
+        permissions = [
+            ("registrar_remesa", "Remitir pasivos de nómina a terceros"),
+            ("revertir_remesa", "Revertir remesa de nómina documentada"),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(monto__gt=0), name="nom_remesa_positiva"),
+            models.UniqueConstraint(fields=("empresa", "clave"), name="nom_remesa_clave"),
+            models.UniqueConstraint(fields=("empresa", "cuenta", "referencia"), name="nom_remesa_ref"),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(contrapartida=None, retorno=None, revertida_en=None, revertida_por=None)
+                    | models.Q(contrapartida__isnull=False, retorno__isnull=False,
+                               revertida_en__isnull=False, revertida_por__isnull=False)
+                ), name="nom_remesa_retorno_integro",
+            ),
+        ]
+
+
 class HistorialNomina(models.Model):
     nomina = models.ForeignKey(Nomina, on_delete=models.CASCADE, related_name="historial")
     estado_anterior = models.CharField(max_length=15)
