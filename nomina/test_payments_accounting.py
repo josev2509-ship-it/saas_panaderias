@@ -541,6 +541,88 @@ class PayrollPaymentsAccountingTests(TestCase):
                 recognize_obligation(context=self.context, obligation=obligation)
         self.assertFalse(AsientoContable.objects.exists())
 
+    def _annual_cut(self, provision=0, day=1):
+        regalia = RegaliaPascual.objects.create(
+            empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),
+            estado="PENDIENTE_PAGO", total_base=Decimal("360000.00"),
+            duodecima=Decimal("30000.00"), total_reconocido=Decimal("30000.00"),
+            aprobado_por=self.user, aprobado_en=timezone.make_aware(datetime(2026, 12, 29, 12)),
+        )
+        if provision:
+            period = PeriodoContable.objects.get(empresa=self.company, anio=2026, mes=12)
+            diary = DiarioContable.objects.get(empresa=self.company, codigo="GENERAL")
+            expense = CuentaContable.objects.get(empresa=self.company, codigo="5103")
+            liability = CuentaContable.objects.get(empresa=self.company, codigo="2104")
+            source = AsientoContable.objects.create(
+                empresa=self.company, numero="ASI-PROV", periodo=period, diario=diary,
+                fecha=date(2026, 12, day), concepto="Provisión regalía", moneda=self.currency,
+                estado="CONTABILIZADO", origen_tipo="PROVISION_REGALIA",
+                origen_id=f"{self.employee.pk}:2026", clave_idempotencia="provision-regalia-test",
+                total_debito=Decimal(provision), total_credito=Decimal(provision), creado_por=self.user,
+            )
+            LineaAsientoContable.objects.create(
+                asiento=source, cuenta=expense, debito=Decimal(provision), credito=0
+            )
+            LineaAsientoContable.objects.create(
+                asiento=source, cuenta=liability, debito=0, credito=Decimal(provision)
+            )
+        due = ensure_regalia_obligation(context=self.context, regalia=regalia)
+        return recognize_obligation(context=self.context, obligation=due)
+
+    def _apply_18(self, due, key, value):
+        return register_payment(
+            context=self.context, obligation=due, amount=value, date=date(2026, 12, 18),
+            method="TRANSFERENCIA", idempotency_key=key, account=self.bank,
+        )
+
+    def test_journal_uncovered_invalid_or_reversed_never_authorizes_payment(self):
+        due = self._annual_cut()
+        from .cortes import cortes_regalia
+        with self.assertRaises(ValidationError):
+            self._apply_18(due, "rejected-early", "1")
+        self.assertEqual([(r["fecha"].day, r["saldo"]) for r in cortes_regalia(due, [])], [(29, 30000)])
+        with self.assertRaises(ValidationError):
+            register_payment(
+                context=self.context, obligation=due, amount=30001, date=date(2026, 12, 29),
+                method="TRANSFERENCIA", idempotency_key="insufficient", account=self.bank,
+            )
+        self.assertFalse(due.pagos.exists())
+
+    def test_no_debt_on_18_without_provision_no_partial_effect(self):
+        o = self._annual_cut()
+        self.assertEqual(AsientoContable.objects.get(pk=o.asiento_reconocimiento_id).fecha, date(2026, 12, 29))
+        with self.assertRaisesMessage(ValidationError, "Saldo contable insuficiente"):
+            self._apply_18(o, "no-debt", "1")
+        self.assertFalse(o.pagos.exists())
+        self.bank.refresh_from_db()
+        self.assertEqual(self.bank.saldo, Decimal("100000"))
+        self.assertFalse(MovimientoTesoreria.objects.filter(empresa=self.company).exists())
+
+    def test_coverage_waits_for_effective_day_even_if_provision_exists(self):
+        due = self._annual_cut(30000, 19)
+        self.assertFalse(due.asiento_reconocimiento_id)
+        with self.assertRaisesMessage(ValidationError, "Saldo contable insuficiente"):
+            self._apply_18(due, "still-early", "1")
+
+    def test_only_provision_available_on_18_then_reversal_and_recognition(self):
+        from .cortes import cortes_regalia
+        due = self._annual_cut(24000, 18)
+        partial = self._apply_18(due, "first", "10000")
+        self.assertEqual(partial.pk, self._apply_18(due, "first", "10000").pk)
+        with self.assertRaisesMessage(ValidationError, "Saldo contable insuficiente"):
+            self._apply_18(due, "not-yet", "20000")
+        other = self._apply_18(due, "second", "14000")
+        with patch("contabilidad.services.timezone.localdate", return_value=date(2026, 12, 19)):
+            returned = reverse_payment(context=self.context, payment=other, reason="Soporte devolución parcial")
+        self.assertEqual(returned.movimiento_reverso.fecha, date(2026, 12, 19))
+        with self.assertRaisesMessage(ValidationError, "Saldo contable insuficiente"):
+            self._apply_18(due, "no-reuse", "1")
+        due.refresh_from_db()
+        cuts = cortes_regalia(due, [date(2026, 12, i) for i in (17, 18, 19, 28, 29)])
+        self.assertEqual([x["saldo"] for x in cuts], [0, 0, 14000, 14000, 20000])
+        self.assertEqual(cuts[-1]["reconocido"], 30000)
+        self.assertEqual(cuts[-1]["aplicado"], 10000)
+
     def test_regalia_partial_full_payment_and_reversal(self):
         regalia = RegaliaPascual.objects.create(
             empresa=self.company, empleado=self.employee, anio=2026, monto=Decimal("30000.00"),

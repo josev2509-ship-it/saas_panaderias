@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
-from types import SimpleNamespace
+from contabilidad.api import contabilizar, contabilizar_pago_nomina
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from catalogos.models import Moneda, MonedaEmpresa
 from conduces.models import Empresa
-from contabilidad.models import AsientoContable, DiarioContable, PeriodoContable
+from contabilidad.models import AsientoContable, DiarioContable, PeriodoContable, CuentaContable, PlanCuenta, ReglaContabilizacion
 from core.application.operation_context import OperationContext
 from rrhh.models import CentroTrabajo, Departamento, Empleado, Puesto
 from tesoreria.models import CuentaBancariaEmpresa, MovimientoTesoreria
@@ -61,6 +61,56 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
             reconocida_por=self.user, reconocida_en=timezone.now(), snapshot={"origen": "REGALIA"},
         )
 
+        self.plan = PlanCuenta.objects.create(
+            empresa=self.company, codigo="PC", nombre="Plan CI", creado_por=self.user
+        )
+        accounts = (
+            ("5101", "Gasto salarios", "GASTO", "DEBITO"),
+            ("5102", "Gasto aportes", "GASTO", "DEBITO"),
+            ("5103", "Gasto regalía", "GASTO", "DEBITO"),
+            ("2101", "Neto por pagar", "PASIVO", "CREDITO"),
+            ("2102", "Deducciones por pagar", "PASIVO", "CREDITO"),
+            ("2103", "Aportes por pagar", "PASIVO", "CREDITO"),
+            ("2104", "Regalía por pagar", "PASIVO", "CREDITO"),
+            ("1101", "Banco", "ACTIVO", "DEBITO"),
+            ("1102", "Préstamos empleados", "ACTIVO", "DEBITO"),
+        )
+        for code, name, kind, nature in accounts:
+            CuentaContable.objects.create(
+                empresa=self.company, plan=self.plan, codigo=code, nombre=name, tipo=kind,
+                naturaleza=nature, creado_por=self.user,
+            )
+        self.period = PeriodoContable.objects.create(
+            empresa=self.company, anio=2026, mes=12, fecha_inicio=date(2026, 12, 1),
+            fecha_fin=date(2026, 12, 31), estado="ABIERTO", creado_por=self.user,
+        )
+        self.diary = DiarioContable.objects.create(
+            empresa=self.company, codigo="GENERAL", nombre="General", activo=True,
+            creado_por=self.user,
+        )
+        ReglaContabilizacion.objects.create(
+            empresa=self.company, evento="REGALIA_RECONOCIMIENTO", version=1, activa=True,
+            configuracion={"gasto_regalia": "5103", "pasivo_regalia": "2104"}, creado_por=self.user,
+        )
+        ReglaContabilizacion.objects.create(
+            empresa=self.company, evento="PAGO_REGALIA", version=1, activa=True,
+            configuracion={"debito": "2104", "credito": "1101"}, creado_por=self.user,
+        )
+        self._accrue(self.obligation)
+
+    def _accrue(self, due):
+        # Saldo de apertura explícito del ensayo de carrera, no una fecha de
+        # aprobación inventada. El abono real exige pasivo previo desde el corte.
+        contabilizar(
+            context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
+            origen_tipo="PROVISION_REGALIA", origen_id=f"{due.empleado_id}:{due.regalia.anio}",
+            concepto="Control de cobertura PG", fecha=date(2026, 12, 1), moneda=self.currency,
+            lineas=[{"cuenta": CuentaContable.objects.get(plan=self.plan, codigo=code), side: due.importe_reconocido}
+                    for code, side in (("5103", "debito"), ("2104", "credito"))],
+        )
+        due.provision_reconocida = due.importe_reconocido
+        due.save(update_fields=("provision_reconocida",))
+
     def _parallel(self, callback):
         from threading import Barrier
         barrier = Barrier(2)
@@ -94,7 +144,7 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
             method="TRANSFERENCIA", idempotency_key=key(index), account=bank,
         ).pk
 
-    @patch("nomina.payment_services.contabilizar_pago_nomina", return_value=SimpleNamespace(asiento_id=None))
+    @patch("nomina.payment_services.contabilizar_pago_nomina", wraps=contabilizar_pago_nomina)
     def test_concurrent_payments_cannot_overpay_the_obligation(self, _accounting):
         results = self._parallel(lambda index: self._pay(index, amount="600", key=lambda value: f"overpay-{value}"))
         self.assertEqual(sum(kind == "ok" for kind, _ in results), 1)
@@ -102,7 +152,7 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
         self.obligation.refresh_from_db()
         self.assertEqual(self.obligation.importe_pagado, Decimal("600.00"))
 
-    @patch("nomina.payment_services.contabilizar_pago_nomina", return_value=SimpleNamespace(asiento_id=None))
+    @patch("nomina.payment_services.contabilizar_pago_nomina", wraps=contabilizar_pago_nomina)
     def test_concurrent_same_idempotency_key_creates_one_payment(self, _accounting):
         results = self._parallel(lambda index: self._pay(index, amount="400", key=lambda value: "same-key"))
         self.assertEqual(sum(kind == "ok" for kind, _ in results), 2)
@@ -115,20 +165,20 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
             empresa=self.company, cuenta=self.bank, tipo="EGRESO", fecha=date(2026, 12, 20),
             monto=Decimal("900.00"), referencia="BANCO:LOTE-LOCAL",
         )
-        period = PeriodoContable.objects.create(
-            empresa=self.company, anio=2026, mes=12, fecha_inicio=date(2026, 12, 1),
-            fecha_fin=date(2026, 12, 31), estado="ABIERTO", creado_por=self.user,
-        )
-        diary = DiarioContable.objects.create(
-            empresa=self.company, codigo="GENERAL", nombre="General", activo=True, creado_por=self.user
-        )
-        AsientoContable.objects.create(
+        period, diary = self.period, self.diary
+        posted = AsientoContable.objects.create(
             empresa=self.company, numero="PG-EGRESO", periodo=period, diario=diary,
             fecha=movement.fecha, concepto="Lote sintético", moneda=self.currency,
             estado="CONTABILIZADO", origen_tipo="MOVIMIENTO_TESORERIA", origen_id=str(movement.pk),
             clave_idempotencia="pg-existing", total_debito=movement.monto, total_credito=movement.monto,
             creado_por=self.user,
         )
+        from contabilidad.models import LineaAsientoContable
+        for code, side in (("2104", "debito"), ("1101", "credito")):
+            LineaAsientoContable.objects.create(
+                asiento=posted, cuenta=CuentaContable.objects.get(plan=self.plan, codigo=code),
+                **{side: movement.monto},
+            )
         annual = RegaliaPascual.objects.create(
             empresa=self.company, empleado=self.obligation.empleado, anio=2025, monto=Decimal("1000.00"),
             estado="PENDIENTE_PAGO", total_reconocido=Decimal("1000.00"), aprobado_por=self.user,
@@ -139,6 +189,8 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
             moneda=self.currency, importe_reconocido=annual.monto,
             reconocida_por=self.user, reconocida_en=timezone.now(), snapshot={"origen": "REGALIA"},
         )
+        self._accrue(other)
+
         def associate(index):
             return register_payment(
                 context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
@@ -151,7 +203,8 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(sum(isinstance(value, ValidationError) for _, value in results), 1, results)
         self.assertEqual(PagoNomina.objects.get().monto, Decimal("600.00"))
         self.assertEqual(MovimientoTesoreria.objects.count(), 1)
-        self.assertEqual(AsientoContable.objects.count(), 1)
+        self.assertEqual(AsientoContable.objects.filter(origen_tipo="PROVISION_REGALIA").count(), 2)
+        self.assertEqual(AsientoContable.objects.exclude(origen_tipo="PROVISION_REGALIA").count(), 1)
 
     def test_two_requests_create_one_annual_obligation(self):
         annual = RegaliaPascual.objects.create(
@@ -171,7 +224,7 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(len({value for _, value in results}), 1)
         self.assertEqual(ObligacionPagoNomina.objects.filter(regalia=annual).count(), 1)
 
-    @patch("nomina.payment_services.contabilizar_pago_nomina", return_value=SimpleNamespace(asiento_id=None))
+    @patch("nomina.payment_services.contabilizar_pago_nomina", wraps=contabilizar_pago_nomina)
     def test_payment_and_reversal_share_one_locked_balance(self, _accounting):
         # No se simula el saldo, el movimiento ni el bloqueo de la obligación.
         pk = self._pay(0, amount="400", key=lambda _: "original")
@@ -179,10 +232,11 @@ class PayrollPaymentsPostgreSQLConcurrencyTests(TransactionTestCase):
         def run(index):
             if index:
                 return self._pay(index, amount="500", key=lambda _: "additional")
-            return reverse_payment(
-                context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
-                payment=PagoNomina.objects.get(pk=pk), reason="Compensación concurrente sintética",
-            ).pk
+            with patch("contabilidad.services.timezone.localdate", return_value=date(2026, 12, 21)):
+                return reverse_payment(
+                    context=OperationContext(empresa=self.company, usuario=self.user, origen="pg-test"),
+                    payment=PagoNomina.objects.get(pk=pk), reason="Compensación concurrente sintética",
+                ).pk
 
         results = self._parallel(run)
         self.assertEqual([kind for kind, _ in results], ["ok", "ok"], results)
