@@ -58,7 +58,9 @@ class Documento(models.Model):
     @classmethod
     def sin_comprobantes_nomina(cls):
         # El archivo original se consulta exclusivamente desde Nómina.
-        return cls.objects.exclude(content_type__app_label="nomina", content_type__model="pagonomina")
+        return cls.objects.exclude(
+            content_type__app_label="nomina", content_type__model__in=("pagonomina", "nomina", "regaliapascual"),
+        )
 
     class Estado(models.TextChoices):
         ACTIVO = "ACTIVO", "Activo"

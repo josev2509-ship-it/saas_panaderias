@@ -149,7 +149,7 @@ def payroll_pdf(payroll):
         rows.append([f"{detail.empleado.codigo} · {detail.empleado.nombres} {detail.empleado.apellidos}", _money(detail.ingresos), _money(detail.afp_empleado), _money(detail.sfs_empleado), _money(detail.isr), _money(detail.otros_descuentos), _money(detail.neto)])
     rows.append(["TOTALES", _money(payroll.total_ingresos), _money(payroll.total_afp), _money(payroll.total_sfs), _money(payroll.total_isr), _money(payroll.total_otros_descuentos), _money(payroll.total_neto)])
     details = list(payroll.detalles.select_related("empleado").order_by("empleado__apellidos"))
-    story = [Paragraph(f"Referencia: {payroll.numero} · Estado: {payroll.estado}", styles["Normal"]), Paragraph(f"Período: {payroll.periodo.desde} a {payroll.periodo.hasta}", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(rows, font_size=7)]
+    story = [Paragraph(f"Referencia: {payroll.numero} · Estado: {payroll.estado}", styles["Normal"]), Paragraph(f"Período: {payroll.periodo.desde} a {payroll.periodo.hasta} · Ref. N-{payroll.pk} · Formato 2 · No acredita pago", styles["Normal"]), Spacer(1, 4 * mm), _styled_table(rows, font_size=7)]
     incomes = [["Empleado", "Horas extra", "Otros ingresos", "Total adicional"]] + [[f"{d.empleado.codigo} · {d.empleado.nombres} {d.empleado.apellidos}", _money(d.horas_extra), _money(d.otros_ingresos), _money(d.horas_extra+d.otros_ingresos)] for d in details if d.horas_extra or d.otros_ingresos]
     if len(incomes) > 1:
         story += [PageBreak(), Paragraph("OTROS INGRESOS", styles["Heading2"]), _styled_table(incomes)]
@@ -205,9 +205,23 @@ def regalia_pdf(regalia):
     paid = obligation.importe_pagado if obligation else regalia.total_pagado
     difference = recognized - paid
     story.extend([
+        Paragraph(f"Referencia R-{regalia.pk} · Formato 2 · Informe de cálculo, no acredita pago",
+                  styles["Normal"]),
         Paragraph(f"Derecho vigente: <b>{_money(recognized)}</b>", styles["Heading2"]),
         Paragraph(f"Pagado registrado: {_money(paid)} · Pendiente: {_money(max(difference, 0))}", styles["Normal"]),
     ])
+    if obligation and obligation.reconocida_en:
+        from .cortes import cortes_regalia
+        from django.core.exceptions import ValidationError
+        try:
+            alerts = [item for item in cortes_regalia(obligation, []) if item["saldo"] < 0]
+        except ValidationError:
+            story.append(Paragraph("Debe cotejar los asientos antes de certificar los pagos.", styles["Heading3"]))
+        else:
+            if alerts:
+                story.append(Paragraph("Cobertura histórica insuficiente desde "
+                                       f"{alerts[0]['fecha']:%d/%m/%Y}. Consulte los cortes documentados.",
+                                       styles["Heading3"]))
     if difference < 0:
         story.append(Paragraph(f"Exceso por revisar: <b>{_money(-difference)}</b>. No genera una deuda automática.", styles["Normal"]))
     if regalia.requiere_revision:

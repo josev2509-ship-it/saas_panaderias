@@ -846,6 +846,29 @@ class PayrollPaymentsAccountingTests(TestCase):
                 method="TRANSFERENCIA", idempotency_key="foreign-bank", account=foreign_bank,
             )
 
+    def test_frozen_reports_are_private_and_must_be_intact(self):
+        self.client.force_login(self.user)
+        regalia = self._annual_cut().regalia
+        for kind, item in (("resumen", self.payroll), ("regalia", regalia)):
+            with self.subTest(source=kind), TemporaryDirectory() as files, override_settings(MEDIA_ROOT=files):
+                url = reverse(f"nomina:{kind}_archivar", args=[item.pk])
+                self.assertEqual(self.client.get(url).status_code, 405)
+                response = self.client.post(url, {"version": 0})
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/version/", response.url)
+                stored = self.client.get(response.url)
+                self.assertEqual(stored.status_code, 200)
+                self.assertTrue(stored.content.startswith(b"%PDF"))
+                self.assertIn("no-store", stored["Cache-Control"])
+                from .informes_privados import historial_informes
+                doc = historial_informes(item).get()
+                self.assertFalse(Documento.sin_comprobantes_nomina().filter(pk=doc.pk).exists())
+                self.client.post(url, {"version": 0})
+                self.assertEqual(historial_informes(item).count(), 1)
+                self.assertEqual(stored.content, self.client.get(response.url).content)
+                Path(doc.archivo.path).write_bytes(b"alteracion sintetica")
+                self.assertEqual(self.client.get(response.url).status_code, 404)
+
     def test_private_documents_are_immutable_and_generated_separately(self):
         obligation = self.obligation()
         payment = register_payment(

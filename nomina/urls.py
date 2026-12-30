@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import remesa_views, views
+from . import informes_privados, remesa_views, views
 
 app_name = "nomina"
 urlpatterns = [
@@ -21,6 +21,8 @@ urlpatterns = [
     path("<int:pk>/empleados/<int:detalle_id>/volante.pdf", views.volante_pdf, name="volante_pdf"),
     path("<int:pk>/volantes.zip", views.volantes_zip, name="volantes_zip"),
     path("<int:pk>/nomina.pdf", views.nomina_pdf, name="nomina_pdf"),
+    path("<int:pk>/resumen/archivar/", informes_privados.archivar_resumen, name="resumen_archivar"),
+    path("<int:pk>/resumen/version/<int:doc>.pdf", informes_privados.resumen, name="resumen_historico"),
     path("<int:pk>/exportar.csv", views.exportar, name="exportar"),
     path("<int:pk>/exportar.xlsx", views.exportar_excel, name="exportar_excel"),
     path("conceptos/", views.conceptos, name="conceptos"),
@@ -53,6 +55,8 @@ urlpatterns = [
     path("regalias/<int:pk>/aprobar/", views.regalia_aprobar, name="regalia_aprobar"),
     path("regalias/<int:pk>/reconocer-pago/", views.reconocer_pago_regalia, name="reconocer_pago_regalia"),
     path("regalias/<int:pk>/documento.pdf", views.regalia_documento, name="regalia_documento"),
+    path("regalias/<int:pk>/archivar/", informes_privados.archivar_regalia, name="regalia_archivar"),
+    path("regalias/<int:pk>/version/<int:doc>.pdf", informes_privados.regalia, name="regalia_historico"),
     path("pagos/obligaciones/<int:obligation_id>/nuevo/", views.pago_crear, name="pago_crear"),
     path("pagos/<int:pk>/", views.pago_detalle, name="pago_detalle"),
     path("pagos/<int:pk>/revertir/", views.pago_revertir, name="pago_revertir"),

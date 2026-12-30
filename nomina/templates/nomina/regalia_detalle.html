@@ -23,4 +23,7 @@
   {% endif %}
 </article>
 {% endif %}
+{% if obj.estado != "CALCULADA" %}
+{% include "nomina/_versiones.html" with origen=obj archivable=True permitido=perms.nomina.change_regaliapascual titulo="Regalía" guardar="nomina:regalia_archivar" abrir="nomina:regalia_historico" %}
+{% endif %}
 </section>{% endblock %}

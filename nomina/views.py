@@ -42,6 +42,7 @@ from .forms import (
     PagoNominaForm,
     ReversionPagoNominaForm,
 )
+from .informes_privados import historial_informes
 from .loan_services import finalize_payroll_loans, loan_totals, prepare_loan
 from .labor_settlement import calculate_settlement
 from .models import (
@@ -151,6 +152,7 @@ def detalle(request, pk):
         "detalles": details,
         "incidencias": payroll.incidencias_calculo.select_related("empleado").order_by("empleado__apellidos", "codigo"),
         "resumen_quincenal": resumen_ciclo_quincenal(payroll),
+        "versiones": historial_informes(payroll),
     })
 
 
@@ -645,6 +647,7 @@ def regalia_detalle(request, pk):
     return render(request, "nomina/regalia_detalle.html", {
         "obj": item,
         "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
+        "versiones": historial_informes(item),
         "revision_historica": check_internal_consistency(obligation) if obligation and obligation.reconocida_en
         and request.user.has_perm("nomina.view_pagonomina") else None,
         "obligacion_pago": obligation,

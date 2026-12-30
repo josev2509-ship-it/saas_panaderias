@@ -1,0 +1,14 @@
+{% if archivable or versiones %}
+<article class="ds-card">
+  <h2>Historial privado · {{ titulo }}</h2>
+  <p>La vista actual refleja el estado de hoy. Las copias conservan la fecha de emisión y no acreditan el pago.</p>
+  {% if archivable and permitido %}<form method="post" action="{% url guardar origen.pk %}">
+    {% csrf_token %}<input type="hidden" name="version" value="{{ versiones|length }}"><button class="ds-btn ds-btn--secondary">Conservar PDF de este estado</button>
+  </form>{% endif %}
+  <ul class="ds-list">
+    {% for doc in versiones %}
+      <li><a href="{% url abrir origen.pk doc.pk %}">{{ doc.titulo }} · {{ doc.fecha_creacion|date:"d/m/Y H:i" }}</a></li>
+    {% empty %}<li>Sin versiones emitidas.</li>{% endfor %}
+  </ul>
+</article>
+{% endif %}
