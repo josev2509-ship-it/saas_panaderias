@@ -8,7 +8,7 @@ from django.test import TestCase
 from django.urls import reverse
 
 from conduces.models import Empresa
-from rrhh.models import AusenciaEmpleado, CentroTrabajo, Departamento, Empleado, Puesto
+from rrhh.models import AusenciaEmpleado, CentroTrabajo, Departamento, Empleado, LicenciaEmpleado, Puesto
 
 from .forms import PeriodoForm
 from .models import (
@@ -288,6 +288,25 @@ class MonthlyBiweeklyPayrollTests(TestCase):
         self.assertFalse(second_payroll.detalles.exists())
         first.refresh_from_db()
         self.assertEqual(first.snapshot["employee"]["salario_mensual"], "30000.00")
+
+    def test_approved_leave_overlaps_inclusively_without_silently_paying_full_salary(self):
+        left, right, clear, draft = [self.employee(code) for code in ("LEFT", "RIGHT", "CLEAR", "DRAFT")]
+        for person, start, end, state in (
+            (left, date(2026, 9, 28), date(2026, 10, 1), "APROBADA"),
+            (right, date(2026, 10, 15), date(2026, 10, 18), "APROBADA"),
+            (clear, date(2026, 10, 16), date(2026, 10, 17), "APROBADA"),
+            (draft, date(2026, 10, 3), date(2026, 10, 4), "BORRADOR"),
+        ):
+            LicenciaEmpleado.objects.create(
+                empresa=self.company, empleado=person, desde=start, hasta=end, estado=state, tipo="LAB",
+            )
+        q1, _ = self.pair(2026, 10, employees=[left, right, clear, draft])
+        payroll = process_payroll(empresa=self.company, periodo=q1)
+        self.assertCountEqual(payroll.incidencias_calculo.values_list("empleado_id", flat=True), [left.pk, right.pk])
+        self.assertCountEqual(payroll.detalles.values_list("empleado_id", flat=True), [clear.pk, draft.pk])
+        self.assertTrue(payroll.requiere_revision)
+        response = self.client.post(reverse("nomina:estado", args=[payroll.pk]), {"estado": "APROBADA"})
+        self.assertEqual(response.status_code, 409)
 
     def test_partial_month_and_absence_are_localized_blockers(self):
         valid = self.employee("VALID")

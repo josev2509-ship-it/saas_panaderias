@@ -6,7 +6,7 @@ from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from rrhh.models import AusenciaEmpleado, ContratoEmpleado, Empleado, HoraExtra, SalidaEmpleado
+from rrhh.models import AusenciaEmpleado, ContratoEmpleado, Empleado, HoraExtra, LicenciaEmpleado, SalidaEmpleado
 
 from .deduction_services import provision_employee_assignments, provision_monthly_obligation
 from .loan_services import provision_payroll_loans
@@ -167,6 +167,13 @@ def _validar_incidencias_laborales(empleado, periodo):
     ).exists():
         raise ValidationError(
             "Existen ausencias en el período sin una política salarial confirmada."
+        )
+    if LicenciaEmpleado.objects.filter(
+        empresa=empleado.empresa, empleado=empleado, estado="APROBADA",
+        desde__lte=periodo.hasta, hasta__gte=periodo.desde,
+    ).exists():
+        raise ValidationError(
+            "Existe una licencia aprobada en el período sin una política salarial confirmada."
         )
     return _contrato_aplicable(empleado, periodo)
 
