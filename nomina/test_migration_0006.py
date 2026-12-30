@@ -19,6 +19,8 @@ class PayrollBiweeklyMigrationTests(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
+        # Reponer el esquema vigente también cuando falle una aserción histórica.
+        self.addCleanup(self._restore_schema)
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_from])
         old_apps = executor.loader.project_state([self.migrate_from]).apps
@@ -55,6 +57,11 @@ class PayrollBiweeklyMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.migrate([self.migrate_to])
         self.apps = executor.loader.project_state([self.migrate_to]).apps
+
+    @staticmethod
+    def _restore_schema():
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
     def test_historical_period_and_payroll_are_preserved_without_invented_calendar(self):
         PeriodoNomina = self.apps.get_model("nomina", "PeriodoNomina")
