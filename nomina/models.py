@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -619,7 +620,6 @@ class ObligacionPagoNomina(Base):
     @property
     def retencion_documentada(self):
         # El efectivo y la retención son dos magnitudes distintas. El derecho bruto no se reescribe.
-        from decimal import Decimal
         return Decimal(self.snapshot.get("retencion_documentada", "0.00"))
 
     @property

@@ -207,6 +207,7 @@ class ReversionTests(Financiera, TestCase):
         self.due.refresh_from_db()
         self.payroll.refresh_from_db()
         self.assertEqual((self.due.estado, self.payroll.estado), ("REVERSADA", "REVERSADA"))
+        self.assertEqual(self.due.saldo_pendiente, D("0.00"))
         self.assertEqual(self.loan.cuotas_detalle.get().estado, "REVERSADA")
         self.assertEqual(len(a.enlaces["aplicaciones"]), 2)
         self.assertEqual(len(a.enlaces["asientos"]), 1)
