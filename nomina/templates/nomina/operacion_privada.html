@@ -1,0 +1,89 @@
+{% extends "base.html" %}{% load humanize %}
+{% block content %}
+<section class="el-page ficha-circuito">
+  <style>
+    .ficha-circuito{max-width:69rem;margin-inline:auto;min-width:0;overflow-wrap:anywhere}
+    .ficha-circuito .op-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1rem}
+    .ficha-circuito .ds-card{min-width:0;padding:clamp(1rem,3vw,1.6rem)}
+    .ficha-circuito h2{font-size:1.1rem;line-height:1.35;margin-bottom:.6rem}
+    .ficha-circuito .op-grid label{display:block;font-weight:600;margin-bottom:.4rem}
+    .ficha-circuito :is(input,select,button){max-width:100%;font:inherit;min-width:0;white-space:normal}
+    .ficha-circuito :is(input,select){width:100%;background:white;border:1px solid #9aacae;padding:.65rem;color:#163242;border-radius:.45rem}
+    .ficha-circuito a:focus-visible,.ficha-circuito input:focus-visible{outline:3px solid #087870}
+    .ficha-circuito .op-end{position:static!important;inset:auto!important;box-shadow:none!important;border:0!important;padding:0!important;display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-top:1.2rem}
+    .ficha-circuito .op-acento{color:#096d61;font-weight:bold}
+    .ficha-circuito .op-clave{font-size:.78rem;letter-spacing:.085em;text-transform:uppercase;color:#445f6b}
+    .ficha-circuito .op-money{font-variant-numeric:tabular-nums;font-size:1.3rem;color:#123149}
+    .ficha-circuito .op-line{border-top:1px solid #d6e1e4;padding-top:1rem;margin-top:1rem}
+    .ficha-circuito .errorlist{color:#9b2232}
+  </style>
+  <header class="el-page-header">
+    <div><nav class="el-breadcrumbs">Nómina / {{ titulo }} / #{{ obj.pk }}</nav>
+      <h1>{{ titulo }}</h1><p>{{ alcance }}</p>
+    </div>
+    <a class="ds-btn ds-btn--secondary" href="{% url volver obj.pk %}">Volver</a>
+  </header>
+  {% if capital %}
+    <div class="op-grid">
+    <article class="ds-card"><p class="op-clave">Contrato · {{ obj.codigo }}</p>
+          <h2>{{ obj.empleado }}</h2>{{ obj.get_estado_display }}</article>
+    <article class="ds-card"><p class="op-clave">Capital pendiente</p>
+      <strong class="op-money">RD$ {{ obj.saldo|floatformat:2|intcomma }}</strong>
+      <p>De {{ obj.principal|floatformat:2|intcomma }} · {{ obj.cuotas }} cuotas</p></article>
+    </div>
+  {% elif origen %}
+  <article class="ds-card">
+    <span class="op-clave">{{ origen.origen_tipo }} · {{ origen.empleado }}</span>
+    <h2>{% if origen.regalia_id %}Salario de Navidad · {{ origen.regalia.anio }}{% else %}Devengo ordinario · {{ origen.detalle_nomina.nomina.numero }}{% endif %}</h2>
+    <dl class="op-grid">
+      <div><dt>Derecho reconocido</dt><dd class="op-money">{{ origen.importe_reconocido|floatformat:2|intcomma }}</dd></div>
+      <div><dt>ISR adicional</dt><dd class="op-money">{{ origen.retencion_documentada|floatformat:2|intcomma }}</dd></div>
+      <div><dt>Neto pendiente</dt><dd class="op-money">{{ origen.saldo_pendiente|floatformat:2|intcomma }}</dd></div>
+    </dl>
+    {% if origen.regalia_id %}
+      <p>Duodécima: {{ origen.regalia.duodecima|floatformat:2|intcomma }} · Mejora: {{ origen.regalia.mejora_acordada|floatformat:2|intcomma }}.</p>
+    {% endif %}
+    {% for e in registros %}
+      <div class="op-line"><strong>{{ e.periodo }} · {{ e.clase }} · {{ e.referencia }}</strong>
+      <p>{% firstof e.datos.evento e.datos.estado %} · Soporte del {{ e.datos.fecha }} · Responsable #{{ e.usuario_id }}</p>
+      {% if e.datos.neto %}<p>Base adicional {{ e.datos.base|floatformat:2|intcomma }} · ISR anterior {{ e.datos.isr_anterior|floatformat:2|intcomma }} · Neto {{ e.datos.neto|floatformat:2|intcomma }}</p>{% endif %}</div>
+    {% empty %}<p>No hay constancias registradas.</p>{% endfor %}
+    {% if perms.nomina.view_remesanomina and origen.snapshot.fiscal %}<a class="ds-btn ds-btn--secondary" href="{% url 'nomina:remesas' origen.pk %}">Consultar y remitir pasivos</a>{% endif %}
+  </article>
+  {% elif trabajo %}
+    <article class="ds-card"><h2>{{ trabajo.empleado }}</h2><p>Reingreso: {{ trabajo.fecha_reingreso }} · Salario: {{ trabajo.salario|floatformat:2|intcomma }}</p>
+      {% if trabajo.control_nomina %}Contrato #{{ trabajo.control_nomina.contrato_id }} · Continuidad: {{ trabajo.control_nomina.continuidad }}{% endif %}</article>
+  {% elif rev %}
+    <article class="ds-card"><h2>{{ rev.numero }} · {{ rev.get_estado_display|default:rev.estado }}</h2>
+    <p>{{ rev.periodo }} · Neto de origen: {{ rev.total_neto|floatformat:2|intcomma }}</p>
+    {% if registro %}Expediente #{{ registro.pk }} · {{ registro.soporte }} · {{ registro.motivo }} · {{ registro.enlaces.asientos|length }} contrapartida(s){% endif %}</article>
+  {% endif %}
+  {% if form and habilitado %}
+  <article class="ds-card"><h2>{{ accion }}</h2>
+    <form method="post">{% csrf_token %}{{ form.non_field_errors }}
+      {% for field in form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+      <div class="op-grid">
+      {% for field in form.visible_fields %}<div>{{ field.label_tag }}{{ field }}{{ field.errors }}</div>{% endfor %}
+      </div>
+      <footer class="op-end"><button class="ds-btn" type="submit">{{ accion }}</button>
+      <span>Se conserva el soporte de la operación.</span></footer>
+    </form>
+  </article>
+  {% endif %}
+  {% if capital %}
+    <article class="ds-card">
+    <h2>Abonos y retornos</h2>
+    {% for r in registros %}<div class="op-line">
+      <div class="op-grid"><div><b>{{ r.fecha|date:"d/m/Y" }}</b> · {{ r.referencia }}</div>
+      <strong>RD$ {{ r.monto|floatformat:2|intcomma }}</strong></div>
+      <p>Entrada #{{ r.movimiento_id }} · Asiento #{{ r.asiento_id }} · {% if r.salida_id %}Retorno #{{ r.salida_id }} · {{ r.motivo }}{% else %}<span class="op-acento">Aplicado</span>{% endif %}</p>
+      <a href="{% url 'nomina:recibo_capital' r.pk %}" class="ds-btn ds-btn--secondary">Ver recibo original · PDF</a>
+      {% if retorna and not r.salida_id %}<details><summary>Registrar devolución documentada</summary>
+      <form method="post" action="{% url 'nomina:recibo_capital' r.pk %}">{% csrf_token %}
+        <label>Motivo y referencia del retorno<input name="motivo" required minlength="5" maxlength="200"></label>
+        <button type="submit" class="ds-btn ds-btn--danger">Confirmar retorno</button></form></details>{% endif %}
+    </div>{% empty %}<p>Sin aplicaciones bancarias.</p>{% endfor %}
+    </article>
+  {% endif %}
+</section>
+{% endblock %}

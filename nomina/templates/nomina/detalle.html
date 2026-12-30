@@ -22,4 +22,5 @@
 {% include "nomina/_versiones.html" with origen=nomina archivable=True permitido=perms.nomina.change_nomina titulo="Resumen" guardar="nomina:resumen_archivar" abrir="nomina:resumen_historico" %}
 {% endif %}
 </section>
+{% if perms.nomina.add_reversiondevengo and perms.nomina.change_nomina and perms.nomina.revertir_pago_nomina and perms.contabilidad.contabilizar_asiento %}<p><a class="ds-btn ds-btn--secondary" href="{% url 'nomina:expediente' nomina.pk %}">Revisar reversión integral</a></p>{% endif %}
 {% endblock %}

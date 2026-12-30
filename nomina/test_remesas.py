@@ -25,9 +25,13 @@ from .remesas import remitir, revertir_remesa, terceros
 
 
 class Accounts:
+    def preparar_detalle(self):
+        """Antes del servicio canónico de reconocimiento, nunca se cambia el diario creado."""
+
     def setUp(self):
         seed.PayrollPaymentsAccountingTests.setUpTestData.__func__(type(self))
         self.context = OperationContext(empresa=self.company, usuario=self.user, origen="nomina.ensayo")
+        self.preparar_detalle()
         self.due = seed.PayrollPaymentsAccountingTests.obligation(self)
         self.creditors = [
             Proveedor.objects.create(empresa=self.company, codigo=code, razon_social="Laboratorio " + code,
@@ -39,7 +43,7 @@ class Accounts:
                            "bancos": {str(self.bank.pk): "1101"}},
         )
         self.rows = terceros(self.due)
-        self.assertEqual([x["pendiente"] for x in self.rows], [1000, 2000])
+        self.assertEqual([x["pendiente"] for x in self.rows], [getattr(self,"tercero",1000),2000])
         self.client.force_login(self.user)
         clock = patch("nomina.remesas.timezone.localdate", return_value=date(2026, 12, 31))
         clock.start()

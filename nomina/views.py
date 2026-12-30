@@ -214,6 +214,8 @@ def _approved_version_is_current(payroll):
 @transaction.atomic
 def estado(request, pk):
     obj = get_object_or_404(Nomina.objects.select_for_update(), empresa=_e(request), pk=pk)
+    if obj.estado == "REVERSADA":
+        return HttpResponse("Corrida revertida: solo se permite la consulta del histórico.", status=409)
     new = request.POST.get("estado", "").upper()
     transitions = {"CALCULADA": {"APROBADA"}, "APROBADA": {"CERRADA"}}
     if new not in transitions.get(obj.estado, set()):

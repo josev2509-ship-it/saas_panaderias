@@ -59,7 +59,7 @@ def _payload_hash(payload):
 
 
 def _sync_obligation_state(obligation):
-    balance = money(obligation.importe_reconocido - obligation.importe_pagado)
+    balance = money(obligation.saldo_pendiente)
     if obligation.importe_reconocido == ZERO and obligation.importe_pagado == ZERO:
         obligation.estado = "SIN_DESEMBOLSO"
         obligation.incidencia = "El neto aprobado es cero; no corresponde crear un desembolso al empleado."
@@ -214,6 +214,8 @@ def recognize_obligation(*, context, obligation):
     )
     if obligation.estado in {"BLOQUEADA", "EXCESO"}:
         raise ValidationError(obligation.incidencia or "La obligación está bloqueada.")
+    if obligation.estado == "REVERSADA":
+        raise ValidationError("Devengo revertido; no se permite reconocerlo nuevamente.")
     if obligation.reconocida_en or obligation.asiento_reconocimiento_id:
         return obligation
     try:
@@ -382,6 +384,8 @@ def adjust_annual_entitlement(*, context, obligation, amount, date, reason, refe
     )
     amount, expected = money(amount), money(expected)
     reason, reference = reason.strip(), reference.strip()
+    if obligation.constancias_fiscales.exists():
+        raise ValidationError("Revise primero el expediente fiscal; no se ajusta un ISR documentado.")
     if amount < ZERO or not reference or len(reference) > 40 or not 5 <= len(reason) <= 100:
         raise ValidationError("Indique el nuevo derecho, una referencia y un motivo documentado.")
     paid = money(obligation.pagos.filter(estado="EFECTIVO").aggregate(total=Sum("monto"))["total"])
@@ -445,6 +449,11 @@ def register_payment(
         method = "MOVIMIENTO_EXISTENTE"
     elif method not in {"TRANSFERENCIA", "CHEQUE", "EFECTIVO"} or (method == "EFECTIVO") != bool(cash):
         raise ValidationError("El método debe corresponder a la caja o cuenta utilizada.")
+    # Mismo orden de bloqueo: corrida → obligación → detalle. También protege la transición de estado.
+    from .models import Nomina
+    Nomina.objects.select_for_update(of=("self",)).filter(
+        empresa=context.empresa, detalles__obligacion_pago__pk=obligation.pk
+    ).first()
     obligation = ObligacionPagoNomina.objects.select_related(
         "moneda", "regalia", "detalle_nomina__nomina"
     ).select_for_update(of=("self",)).get(
@@ -470,12 +479,12 @@ def register_payment(
         if previous.contenido_hash != digest:
             raise ValidationError("La clave idempotente fue reutilizada con un contenido diferente.")
         return previous
-    if obligation.estado == "BLOQUEADA":
+    if obligation.estado in {"BLOQUEADA", "REVERSADA"}:
         raise ValidationError(obligation.incidencia or "La obligación está bloqueada.")
     if obligation.estado == "EXCESO":
         raise ValidationError(obligation.incidencia or "Se requiere un ajuste documentado.")
     if obligation.detalle_nomina_id:
-        detail = DetalleNominaEmpleado.objects.select_for_update().select_related("nomina").get(
+        detail = DetalleNominaEmpleado.objects.select_for_update(of=("self",)).select_related("nomina").get(
             pk=obligation.detalle_nomina_id, nomina__empresa=context.empresa,
             empleado=obligation.empleado, empleado__empresa=context.empresa,
         )
@@ -504,7 +513,9 @@ def register_payment(
     )
     if effective != money(obligation.importe_pagado):
         raise ValidationError("El saldo interno de pagos no concilia; requiere revisión antes de continuar.")
-    balance = money(obligation.importe_reconocido - effective)
+    from .fiscal import comprobar_pago
+    comprobar_pago(obligation, date)
+    balance = money(obligation.saldo_pendiente)
     if amount > balance:
         raise ValidationError("El pago excede el saldo pendiente.")
     if existing_movement:
@@ -621,6 +632,8 @@ def register_payment(
             "movimiento_id": movement.pk, "asiento_id": payment.asiento_pago_id,
             "reconocido": str(obligation.importe_reconocido),
             "saldo_despues": str(money(obligation.saldo_pendiente)),
+            "fiscal": {k:obligation.snapshot[k] for k in ("retencion_documentada","periodo_isr","base_adicional","exento")
+                       if k in obligation.snapshot},
         },
     )
     registrar_evento(
@@ -637,14 +650,16 @@ def reverse_payment(*, context, payment, reason):
     _require(context, "nomina.revertir_pago_nomina")
     if not reason.strip():
         raise ValidationError("El motivo de reversión es obligatorio.")
+    # Orden único obligación → pago, también en la operación integral.
+    oid = PagoNomina.objects.values_list("obligacion_id", flat=True).get(pk=payment.pk, empresa=context.empresa)
+    obligation = ObligacionPagoNomina.objects.select_for_update().get(
+        pk=oid, empresa=context.empresa
+    )
     payment = PagoNomina.objects.select_for_update(of=("self",)).select_related(
         "obligacion__regalia", "movimiento_tesoreria"
-    ).get(pk=payment.pk, empresa=context.empresa)
+    ).get(pk=payment.pk, obligacion=obligation, empresa=context.empresa)
     if payment.estado == "REVERSADO":
         return payment
-    obligation = ObligacionPagoNomina.objects.select_for_update().get(
-        pk=payment.obligacion_id, empresa=context.empresa
-    )
     movement = MovimientoTesoreria.objects.select_for_update().get(
         pk=payment.movimiento_tesoreria_id, empresa=context.empresa
     )
@@ -889,7 +904,8 @@ def check_internal_consistency(obligation):
         "importe_reconocido": money(obligation.importe_reconocido),
         "importe_pagado_guardado": money(obligation.importe_pagado),
         "importe_pagado_aplicaciones": effective,
-        "saldo": money(obligation.importe_reconocido - effective),
+        "retencion_documentada": obligation.retencion_documentada,
+        "saldo": money(obligation.importe_reconocido - obligation.retencion_documentada - effective),
         "pagos_con_movimiento": sum(bool(p.movimiento_tesoreria_id) for p in payments),
         "pagos_efectivos": len(payments),
         "incidencias": list(dict.fromkeys(issues)),

@@ -43,15 +43,34 @@ def _lock(context, pk):
     o = ObligacionPagoNomina.objects.select_for_update(of=("self",)).select_related(
         "detalle_nomina__nomina__periodo", "moneda",
     ).filter(pk=pk, empresa=context.empresa, empleado__empresa=context.empresa,
-             moneda__empresa=context.empresa, origen_tipo="NOMINA",
-             detalle_nomina__nomina__empresa=context.empresa).first()
-    if not o or o.detalle_nomina.empleado_id != o.empleado_id:
+             moneda__empresa=context.empresa,
+             ).first()
+    if not o or (o.regalia_id and (o.regalia.empresa_id!=o.empresa_id or o.regalia.empleado_id!=o.empleado_id)) or (
+            o.detalle_nomina_id and (o.detalle_nomina.nomina.empresa_id!=o.empresa_id or
+            o.detalle_nomina.empleado_id!=o.empleado_id)):
         raise ValidationError("Obligación de nómina no disponible.")
     return o
 
 
+def _impuesto(obligation, lock):
+    from .fiscal import fuentes
+    event = fuentes(obligation, lock)
+    if not event or not event.asiento_id:
+        return []
+    line = event.asiento.lineas.select_related("cuenta__plan").get(credito=obligation.retencion_documentada)
+    if (line.cuenta.empresa_id!=obligation.empresa_id or line.cuenta.plan.empresa_id!=obligation.empresa_id or
+            line.cuenta.tipo!="PASIVO" or line.cuenta.naturaleza!="CREDITO"):
+        raise ValidationError("Contrapartida de ISR no identificable.")
+    past = obligation.remesas.filter(empresa_id=obligation.empresa_id, linea=line)
+    sent = past.filter(retorno=None).aggregate(m=Sum("monto",default=ZERO))["m"]
+    return [dict(linea=line,concepto="ISR",aplicado=sent,pendiente=line.credito-sent,
+                 acreedor_id=past.values_list("acreedor_id",flat=True).first())]
+
+
 def terceros(obligation, *, lock=False):
     """Solo créditos identificables del asiento original, nunca el activo del préstamo."""
+    if obligation.regalia_id:
+        return _impuesto(obligation, lock)
     if not obligation.asiento_reconocimiento_id or not obligation.detalle_nomina_id:
         return []
     if (obligation.detalle_nomina.nomina.empresa_id != obligation.empresa_id
@@ -98,7 +117,7 @@ def terceros(obligation, *, lock=False):
         paid = history.filter(retorno=None).aggregate(s=Sum("monto", default=ZERO))["s"]
         rows.append(dict(linea=item, concepto=kind, aplicado=paid, pendiente=item.credito - paid,
                          acreedor_id=history.values_list("acreedor_id", flat=True).first()))
-    return rows
+    return rows + _impuesto(obligation, lock)
 
 
 def destino(context, row):
@@ -120,7 +139,7 @@ def destino(context, row):
 def _receipt(r):
     style = getSampleStyleSheet()
     data = [
-        ["Nómina / obligación", f"{r.obligacion.detalle_nomina.nomina_id} / {r.obligacion_id}"],
+        ["Origen / obligación", f"{r.obligacion.origen_tipo} / {r.obligacion_id}"],
         ["Devengo / línea", f"{r.linea.asiento_id} / {r.linea_id}"],
         ["Concepto / pasivo", f"{r.concepto} · {r.linea.cuenta.codigo}"],
         ["Fecha de aplicación", r.fecha.isoformat()],
@@ -173,10 +192,15 @@ def remitir(*, context, obligacion, linea, acreedor, cuenta, monto, fecha, refer
         return previous
     if fecha > timezone.localdate():
         raise ValidationError("Una orden futura no es un depósito efectivo.")
-    payroll = src.detalle_nomina.nomina
-    if (payroll.estado not in ("APROBADA", "CERRADA") or payroll.requiere_revision
-            or payroll.periodo.empresa_id != context.empresa.pk or src.estado == "BLOQUEADA"):
-        raise ValidationError("Revise la aprobación del período y la obligación.")
+    if src.estado in {"BLOQUEADA","REVERSADA"}:
+        raise ValidationError("Devengo bloqueado o reversado.")
+    if src.detalle_nomina_id:
+        payroll = src.detalle_nomina.nomina
+        if (payroll.estado not in ("APROBADA", "CERRADA") or payroll.requiere_revision
+                or payroll.periodo.empresa_id != context.empresa.pk or src.estado in {"BLOQUEADA", "REVERSADA"}):
+            raise ValidationError("Revise la aprobación del período y la obligación.")
+    elif src.regalia.estado not in {"PENDIENTE_PAGO","PAGADA"} or src.regalia.requiere_revision:
+        raise ValidationError("Regalía no aprobada.")
     line = next((x for x in terceros(src, lock=True) if x["linea"].pk == linea.pk), None)
     if (not line or monto > line["pendiente"] or fecha < line["linea"].asiento.fecha
             or not line["linea"].cuenta.activa or not line["linea"].cuenta.acepta_movimientos):
@@ -253,7 +277,9 @@ def revertir_remesa(*, context, remesa, motivo):
     if (entry.fecha != r.fecha or entry.total_debito != r.monto or movement.fecha != r.fecha
             or not entry.lineas.filter(cuenta_id=r.linea.cuenta_id, debito=r.monto, credito=ZERO).exists()
             or entry.total_credito != r.monto or r.linea.asiento.estado != "CONTABILIZADO"
-            or r.linea.asiento_id != src.asiento_reconocimiento_id or r.cuenta.moneda_id != src.moneda_id
+            or (r.linea.asiento_id != src.asiento_reconocimiento_id and not src.constancias_fiscales.filter(
+                empresa=context.empresa, asiento_id=r.linea.asiento_id, empleado=src.empleado).exists())
+            or r.cuenta.moneda_id != src.moneda_id
             or movement.referencia != f"REMESA_NOMINA:{r.pk}"):
         raise ValidationError("El egreso no cuadra con el asiento o el pasivo de origen.")
     r.contrapartida = revertir_asiento(context=context, asiento=entry, motivo=motivo, remesa=r)

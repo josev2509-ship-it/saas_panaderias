@@ -111,6 +111,12 @@ def payment_receipt_pdf(payment):
         ["Importe pagado", _money(payment.monto)],
         ["Estado al emitir el recibo", payment.get_estado_display()],
     ]
+    fiscal = recorded.get("fiscal")
+    if fiscal:
+        rows.extend([["Hecho fiscal", fiscal["periodo_isr"]],
+                     ["Exento identificado", _money(Decimal(fiscal["exento"]))],
+                     ["Base adicional", _money(Decimal(fiscal["base_adicional"]))],
+                     ["ISR adicional (no efectivo)", _money(Decimal(fiscal["retencion_documentada"]))]])
     period = origin.get("periodo") or {}
     if period.get("desde") and period.get("hasta"):
         rows.insert(3, ["Período", f"{period['desde']} a {period['hasta']}"])

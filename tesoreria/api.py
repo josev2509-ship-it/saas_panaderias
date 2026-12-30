@@ -93,8 +93,13 @@ def obtener_movimiento(*, empresa, movimiento_id):
     return _dto(MovimientoTesoreria.objects.get(pk=movimiento_id, empresa=empresa))
 
 @transaction.atomic
-def revertir_movimiento(*,context,origen_tipo,origen_id,motivo):
+def revertir_movimiento(*,context,origen_tipo,origen_id,motivo,fecha_reversion=None,cobro=None):
     if not motivo:raise ValidationError("El motivo es obligatorio.")
+    if origen_tipo=="CAPITAL_RRHH":
+        from nomina.models import CobroCapital
+        if (not isinstance(cobro,CobroCapital) or cobro.pk!=origen_id or cobro.empresa_id!=context.empresa.pk
+                or not context.usuario.has_perm("nomina.change_cobrocapital")):
+            raise ValidationError("Revierta el ingreso desde el auxiliar del préstamo.")
     original=MovimientoTesoreria.objects.select_for_update().get(empresa=context.empresa,tipo="INGRESO",referencia=f"{origen_tipo}:{origen_id}")
     clave=f"REVERSO:{origen_tipo}:{origen_id}"
     existente=MovimientoTesoreria.objects.filter(empresa=context.empresa,referencia=clave).first()
@@ -102,8 +107,10 @@ def revertir_movimiento(*,context,origen_tipo,origen_id,motivo):
     destino=original.cuenta or original.caja
     if destino is None:raise ValidationError("El movimiento no tiene destino reversible.")
     destino.__class__.objects.select_for_update().get(pk=destino.pk,empresa=context.empresa)
+    if fecha_reversion and fecha_reversion < original.fecha:
+        raise ValidationError("El retorno no puede preceder al ingreso.")
     if destino.saldo<original.monto:raise ValidationError("Saldo insuficiente para revertir el movimiento.")
-    reverso=MovimientoTesoreria.objects.create(empresa=context.empresa,cuenta=original.cuenta,caja=original.caja,tipo="EGRESO",fecha=original.fecha,monto=original.monto,referencia=clave)
+    reverso=MovimientoTesoreria.objects.create(empresa=context.empresa,cuenta=original.cuenta,caja=original.caja,tipo="EGRESO",fecha=fecha_reversion or original.fecha,monto=original.monto,referencia=clave)
     destino.saldo-=original.monto;destino.save(update_fields=["saldo"])
     if original.conciliado:raise ValidationError("Debe desconciliar el movimiento antes de revertirlo.")
     registrar_evento(empresa=context.empresa,usuario=context.usuario,request=context.request,objeto=reverso,modulo="tesoreria",accion=EventoAuditoria.Accion.OTRO,descripcion="Movimiento de ingreso revertido.",datos_nuevos={"original_id":original.pk,"motivo":motivo})

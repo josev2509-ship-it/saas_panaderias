@@ -4,7 +4,7 @@ from uuid import uuid4
 from django import forms
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import F
+from django.db.models import F, Q
 from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -48,8 +48,12 @@ def remesas(request, pk):
 
     ctx = _operation_context(request)
     o = get_object_or_404(
-        ObligacionPagoNomina, empresa=ctx.empresa, pk=pk, empleado__empresa=ctx.empresa,
-        detalle_nomina__nomina__empresa=ctx.empresa, detalle_nomina__empleado_id=F("empleado_id"),
+        ObligacionPagoNomina.objects.filter(
+            Q(detalle_nomina__nomina__empresa=ctx.empresa,detalle_nomina__empleado_id=F("empleado_id"))
+            | Q(regalia__empresa=ctx.empresa,regalia__empleado_id=F("empleado_id"),
+                constancias_fiscales__clase="NAVIDAD", constancias_fiscales__empresa=ctx.empresa)),
+        empresa=ctx.empresa, pk=pk, empleado__empresa=ctx.empresa,
+
         moneda__empresa=ctx.empresa,
     )
     try:

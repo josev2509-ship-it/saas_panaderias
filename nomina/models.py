@@ -558,6 +558,7 @@ class ObligacionPagoNomina(Base):
         ("SIN_DESEMBOLSO", "Sin desembolso al empleado"),
         ("EXCESO", "Exceso por resolver"),
         ("BLOQUEADA", "Bloqueada"),
+        ("REVERSADA", "Devengo revertido"),
     ]
 
     empleado = models.ForeignKey(
@@ -611,7 +612,15 @@ class ObligacionPagoNomina(Base):
 
     @property
     def saldo_pendiente(self):
-        return self.importe_reconocido - self.importe_pagado
+        if self.estado == "REVERSADA":
+            return Decimal("0.00")
+        return self.importe_reconocido - self.retencion_documentada - self.importe_pagado
+
+    @property
+    def retencion_documentada(self):
+        # El efectivo y la retención son dos magnitudes distintas. El derecho bruto no se reescribe.
+        from decimal import Decimal
+        return Decimal(self.snapshot.get("retencion_documentada", "0.00"))
 
     @property
     def fecha_ultimo_pago(self):
@@ -781,3 +790,77 @@ class HistorialNomina(models.Model):
     estado_anterior = models.CharField(max_length=15)
     estado_nuevo = models.CharField(max_length=15)
     fecha = models.DateTimeField(auto_now_add=True)
+
+
+class CobroCapital(Base):
+    prestamo = models.ForeignKey(PrestamoEmpleado, on_delete=models.PROTECT, related_name="abonos_banco")
+    cuenta = models.ForeignKey("tesoreria.CuentaBancariaEmpresa", on_delete=models.PROTECT)
+    fecha = models.DateField()
+    monto = models.DecimalField(max_digits=18, decimal_places=2)
+    referencia = models.CharField(max_length=80)
+    clave = models.UUIDField()
+    distribucion = models.JSONField()
+    movimiento = models.OneToOneField("tesoreria.MovimientoTesoreria", on_delete=models.PROTECT, null=True)
+    asiento = models.OneToOneField("contabilidad.AsientoContable", on_delete=models.PROTECT, null=True)
+    recibo = models.BinaryField(editable=False)
+    sha256 = models.CharField(max_length=64)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    contrapartida = models.OneToOneField("contabilidad.AsientoContable", on_delete=models.PROTECT,
+                                         related_name="+", null=True)
+    salida = models.OneToOneField("tesoreria.MovimientoTesoreria", on_delete=models.PROTECT, related_name="+", null=True)
+    revertido_por = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, related_name="+")
+    motivo = models.CharField(max_length=200, blank=True)
+    revertido_en = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("empresa", "cuenta", "referencia"), name="nom_capital_ref_uniq"),
+            models.UniqueConstraint(fields=("empresa", "clave"), name="nom_capital_op_uniq"),
+            models.CheckConstraint(condition=models.Q(monto__gt=0), name="nom_capital_pos_ck"),
+        ]
+
+
+class ReversionDevengo(Base):
+    nomina = models.OneToOneField(Nomina, on_delete=models.PROTECT, related_name="anulacion_devengo")
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    motivo = models.CharField(max_length=200)
+    soporte = models.CharField(max_length=96)
+    enlaces = models.JSONField()
+
+
+class PoliticaReingreso(Base):
+    # Un acto escrito por tramo. No recalcula antigüedad, prestaciones ni derechos de otras relaciones.
+    episodio = models.OneToOneField("rrhh.ReingresoEmpleado", on_delete=models.PROTECT, related_name="control_nomina")
+    contrato = models.OneToOneField("rrhh.ContratoEmpleado", on_delete=models.PROTECT)
+    inicio = models.DateField()
+    salida_anterior = models.DateField()
+    salario = models.DecimalField(max_digits=18, decimal_places=2)
+    nativos_previos = models.JSONField()
+    soporte = models.CharField(max_length=96)
+    continuidad = models.CharField(max_length=18)
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+
+
+class EvidenciaFiscalNomina(Base):
+    """Hecho fechado e inmutable; no sobrescribe vigencias ni declaraciones previas."""
+    empleado = models.ForeignKey("rrhh.Empleado", on_delete=models.PROTECT)
+    obligacion = models.ForeignKey(ObligacionPagoNomina, on_delete=models.PROTECT, null=True, related_name="constancias_fiscales")
+    periodo = models.CharField(max_length=7)
+    clase = models.CharField(max_length=24)
+    referencia = models.CharField(max_length=96)
+    huella = models.CharField(max_length=64)
+    datos = models.JSONField()
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    asiento = models.ForeignKey("contabilidad.AsientoContable", on_delete=models.PROTECT, null=True, related_name="+")
+    anterior = models.ForeignKey("self", on_delete=models.PROTECT, null=True, related_name="rectificaciones")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("empresa", "clase", "referencia"), name="nomina_fiscal_sustento_uniq"),
+            models.UniqueConstraint(fields=("obligacion",), condition=models.Q(clase="NAVIDAD"),
+                                    name="nomina_navidad_hecho_uniq"),
+            models.UniqueConstraint(fields=("obligacion",), condition=models.Q(clase="ATRASO"),
+                                    name="nomina_atraso_fiscal_uniq"),
+            models.UniqueConstraint(fields=("anterior",), condition=models.Q(anterior__isnull=False),
+                                    name="nomina_corrige_una_vez_uniq"),
+        ]

@@ -76,6 +76,11 @@ def cortes_regalia(obligation, fechas, *, bloquear=False):
                 events.append((timezone.localtime(p.reversado_en).date(), original.pk, ZERO, -p.monto))
             else:
                 raise ValidationError("Reversión de regalía sin asiento de contrapartida.")
+    from .fiscal import fuentes
+    fact = fuentes(obligation, bloquear)
+    if fact and fact.asiento_id:
+        # Aplicación contra el pasivo del empleado; no es otro egreso de Banco.
+        events.append((fact.asiento.fecha, fact.asiento_id, ZERO, obligation.retencion_documentada))
     rows = []
     events.sort()
     for day in sorted(set(fechas) | {event[0] for event in events}):
@@ -109,7 +114,7 @@ def fechas_soporte(payment):
 
 def validar_cobertura(obligation, day, amount):
     rows = cortes_regalia(obligation, [day], bloquear=True)
-    if rows[-1]["reconocido"] != obligation.importe_reconocido or rows[-1]["aplicado"] != obligation.importe_pagado:
+    if rows[-1]["reconocido"] != obligation.importe_reconocido or rows[-1]["aplicado"] != obligation.importe_pagado + obligation.retencion_documentada:
         raise ValidationError("La regalía no concilia con el diario. Revise provisiones, ajustes y reversos.")
     # Una aplicación retroactiva tampoco puede consumir el respaldo de una ya registrada.
     if any(r["saldo"] < amount for r in rows if r["fecha"] >= day):

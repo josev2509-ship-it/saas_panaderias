@@ -1,9 +1,14 @@
 from django.urls import path
 
-from . import informes_privados, remesa_views, views
+from . import informes_privados, remesa_views, views, control_views
 
 app_name = "nomina"
 urlpatterns = [
+    path("prestamos/<int:pk>/capital/", control_views.capital_banco, name="capital_banco"),
+    path("capital/<int:pk>/recibo/", control_views.recibo_capital, name="recibo_capital"),
+    path("pagos/obligaciones/<int:pk>/fiscal/", control_views.sustento, name="sustento"),
+    path("reingresos/<int:pk>/vincular/", control_views.episodio, name="episodio"),
+    path("<int:pk>/reversion-integral/", control_views.expediente, name="expediente"),
     path("pagos/obligaciones/<int:pk>/remesas/", remesa_views.remesas, name="remesas"),
     path("remesas/<int:pk>/revertir/", remesa_views.retorno, name="remesa_revertir"),
     path("remesas/<int:pk>/comprobante.pdf", remesa_views.recibo, name="remesa_pdf"),

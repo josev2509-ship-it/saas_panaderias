@@ -158,7 +158,8 @@ def _validar_incidencias_laborales(empleado, periodo):
             "El ingreso ocurre dentro del período y no existe una política de prorrateo confirmada."
         )
     salida = SalidaEmpleado.objects.filter(empresa=empleado.empresa, empleado=empleado).first()
-    if salida and salida.fecha_salida <= periodo.hasta:
+    from .episodios import vigente
+    if salida and salida.fecha_salida <= periodo.hasta and not vigente(empleado, salida, periodo):
         raise ValidationError(
             "La salida laboral afecta el período y no existe una política de prorrateo confirmada."
         )
@@ -281,7 +282,7 @@ def process_payroll(*, empresa, periodo, usuario=None):
         raise ValidationError("El período y su tipo deben pertenecer a la empresa efectiva.")
     validar_configuracion_periodo(periodo)
     payroll, _ = Nomina.objects.select_for_update().get_or_create(empresa=empresa, periodo=periodo, defaults={"numero": f"NOM-{periodo.pk:06d}"})
-    if payroll.estado in {"APROBADA", "CERRADA", "PAGADA"}:
+    if payroll.estado in {"APROBADA", "CERRADA", "PAGADA", "REVERSADA"}:
         raise ValidationError("Una nómina aprobada o cerrada no puede recalcularse.")
     legal = ensure_legal_parameters(empresa, periodo.hasta)
     legal_snapshot, concepts, factor = parameter_snapshot(legal), _canonical_concepts(empresa), _factor(periodo)
@@ -306,13 +307,15 @@ def process_payroll(*, empresa, periodo, usuario=None):
                 raise ValidationError(
                     "El empleado ya tiene salario ordinario en otro período que solapa estos días."
                 )
-            referencia = _referencia_salario_ciclo(
+            from .episodios import tramo
+            cambio = tramo(employee, periodo)
+            referencia = None if cambio else _referencia_salario_ciclo(
                 empresa=empresa, empleado=employee, periodo=periodo, contrato=contrato
             )
             salary_period = salario_ordinario_periodo(
                 employee,
                 periodo,
-                salario_referencia=referencia.salario_mensual if referencia else None,
+                salario_referencia=cambio[0].salario if cambio else (referencia.salario_mensual if referencia else None),
             )
         except ValidationError as error:
             _registrar_incidencia(payroll, employee, "EMPLEADO_NO_CALCULABLE", error)
@@ -328,6 +331,9 @@ def process_payroll(*, empresa, periodo, usuario=None):
         periodicity = periodo.tipo.periodicidad.upper()
         monthly_flow = periodo.naturaleza == "ORDINARIA" and periodicity in {"MENSUAL", "QUINCENAL"}
         salario_origen = referencia.salario_mensual if referencia else money(salary_period / factor)
+        if cambio:
+            # Dos contratos, un solo ciclo fiscal y dos porciones ordinarias realmente devengadas.
+            salario_origen = money(cambio[1].salario_periodo + salary_period)
         monthly_additions = additions
         monthly_overtime = overtime
         if monthly_flow and periodo.ciclo:
@@ -360,7 +366,10 @@ def process_payroll(*, empresa, periodo, usuario=None):
         monthly_isr = money(annual_isr / 12)
         monthly_sfs_employer = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleador)
         monthly_svds_employer = money(min(monthly_tss_base, legal.tope_svds) * legal.svds_empleador)
-        monthly_srl_employer = money(min(monthly_tss_base, legal.tope_srl) * (legal.srl_fijo + legal.srl_variable))
+        from .bases import riesgo, participacion
+        tasa, clasificacion = riesgo(empresa, periodo, legal)
+        monthly_srl_employer = money(min(monthly_tss_base, legal.tope_srl) * tasa)
+        beneficios, cuota_beneficios = participacion(empresa, employee, periodo, additions)
         monthly_infotep_employer = money(monthly_infotep_base * legal.infotep_empleador)
         legal_targets = {
             "AFP": monthly_afp,
@@ -402,7 +411,7 @@ def process_payroll(*, empresa, periodo, usuario=None):
         ) if monthly_flow else (ZERO, [])
         other_deductions = money(
             sum((n.monto for n in additions if n.concepto.tipo == "DEDUCCION"), ZERO)
-            + loan_deductions + configured_deductions
+            + loan_deductions + configured_deductions + cuota_beneficios
         )
         deductions = money(afp + sfs + isr + other_deductions)
         employer_total = money(sfs_employer + svds_employer + srl_employer + infotep_employer + manual_employer)
@@ -443,9 +452,15 @@ def process_payroll(*, empresa, periodo, usuario=None):
                 "referencia_id": referencia.pk if referencia else None,
                 "porcion_ordinaria": str(salary_period),
             },
-            "legal": legal_snapshot,
+            "legal": {**legal_snapshot, "srl_aplicado": clasificacion},
+            "tramo": ({"acto": cambio[0].pk, "contrato": cambio[0].contrato_id,
+                       "salario": str(cambio[0].salario), "anterior": cambio[1].pk,
+                       "continuidad": cambio[0].continuidad} if cambio else None),
             "bases": {
                 "tss_mensual": str(monthly_tss_base),
+                "infotep_mensual": str(monthly_infotep_base),
+                "participacion_periodo": str(beneficios),
+                "riesgo": clasificacion,
                 "isr_mensual": str(taxable_month),
                 "isr_anual": str(taxable_month * 12),
                 "isr_anual_calculado": str(annual_isr),
@@ -460,6 +475,10 @@ def process_payroll(*, empresa, periodo, usuario=None):
         _add_line(detail, concepts["HORA_EXTRA"], overtime, fuente="horas_extra_aprobadas", ids=list(extras.values_list("pk", flat=True)), gravable=True, cotiza_tss=False)
         for addition in additions:
             _add_line(detail, addition.concepto, addition.monto, fuente="novedad_nomina", novedad_id=addition.pk, gravable=addition.concepto.gravable, cotiza_tss=addition.concepto.cotiza_tss)
+        if cuota_beneficios:
+            from .bases import aporte_personal
+            aporte = aporte_personal(empresa)
+            _add_line(detail, aporte, cuota_beneficios, fuente="beneficios_art24", base=str(beneficios), tasa="0.005")
         for quota in loan_quotas:
             _add_line(detail, concepts["PRESTAMO"], quota.monto, fuente="prestamo", prestamo_id=quota.prestamo_id, cuota_id=quota.pk, numero=quota.numero, total=quota.prestamo.cuotas, saldo_posterior=str(quota.saldo_posterior))
         for application in configured_applications:
@@ -474,7 +493,8 @@ def process_payroll(*, empresa, periodo, usuario=None):
                 programado_q2=str(application.obligacion.programado_q2),
             )
         for code, amount in (("AFP", afp), ("SFS", sfs), ("ISR", isr), ("SFS_PATRONAL", sfs_employer), ("SVDS_PATRONAL", svds_employer), ("SRL", srl_employer), ("INFOTEP", infotep_employer)):
-            _add_line(detail, concepts[code], amount, fuente="motor_legal", parametro_version=legal.version)
+            _add_line(detail, concepts[code], amount, fuente="motor_legal", parametro_version=legal.version,
+                      riesgo=clasificacion if code=="SRL" else None)
         extras.filter(estado="APROBADA").update(estado="APLICADA", nomina_id=payroll.pk)
         for key, value in (("gross", gross), ("deductions", deductions), ("net", net), ("afp", afp), ("sfs", sfs), ("isr", isr), ("other_deductions", other_deductions), ("employer", employer_total)):
             totals[key] += value
