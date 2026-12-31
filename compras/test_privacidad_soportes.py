@@ -1,4 +1,6 @@
 """La ruta de archivos no puede convertirse en un segundo canal de autorización."""
+from unittest.mock import patch
+
 from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -24,10 +26,11 @@ class SoportePrivado(TestCase):
         self.user.user_permissions.set(self.lecturas)
         self.client.force_login(self.user)
 
-    def soporte(self, privado):
+    def soporte(self, privado, objeto=None):
+        objeto = objeto or self.account
         return Documento.objects.create(
-            empresa=self.empresa, content_type=ContentType.objects.get_for_model(self.account),
-            object_id=self.account.pk, titulo="Muestra P2P", creado_por=self.propietario,
+            empresa=self.empresa, content_type=ContentType.objects.get_for_model(objeto),
+            object_id=objeto.pk, titulo="Muestra P2P", creado_por=self.propietario,
             confidencial=privado, nombre_original="demo.txt", extension="txt", tamano_bytes=4,
             archivo=SimpleUploadedFile("demo.txt", b"demo")
         )
@@ -55,6 +58,20 @@ class SoportePrivado(TestCase):
             self.user.user_permissions.set(self.lecturas.exclude(pk=permiso.pk))
             self.client.force_login(self.user)
             self.comprobar(doc, 404)
+
+    def test_f05_proveedor_con_permisos_de_cxp_no_sustituye_permiso_de_origen(self):
+        doc = self.soporte(False, self.proveedor)
+        self.comprobar(doc, 404)
+        permiso = Permission.objects.get(content_type__app_label="compras", codename="view_proveedor")
+        self.user.user_permissions.add(permiso)
+        self.client.force_login(self.user)
+        self.comprobar(doc, 200)
+
+    def test_f05_archivo_protegido_no_se_abre_sin_acceso(self):
+        doc = self.soporte(True)
+        with patch.object(doc.archivo.storage, "open", side_effect=AssertionError("Se intentó abrir el soporte")):
+            self.comprobar(doc, 404)
+            self.assertEqual(self.client.head(doc.archivo.url).status_code, 404)
 
     def test_otro_tenant(self):
         externo = User.objects.create_user("operador-externo")
