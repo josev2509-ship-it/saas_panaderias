@@ -402,6 +402,8 @@ def calcular_cuadre_factoring(cesion):
         bloqueos.append("La moneda de la cesión y de la cuenta debe estar identificada.")
     elif cesion.moneda_id != cuenta.moneda_id:
         bloqueos.append("La moneda de la cesión no coincide con la cuenta por cobrar.")
+    if activos.filter(fecha_efectiva__isnull=True).exists():
+        bloqueos.append("Hay movimientos sin fecha efectiva acreditada. Revise el soporte antes del cierre.")
     if cierre_historico:
         bloqueos.append("Cierre histórico sin cuadre durable; requiere revisión y reapertura expresa.")
     if cesion.estado in {"CANCELADA", "RECHAZADA"}:

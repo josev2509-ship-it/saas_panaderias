@@ -2,7 +2,7 @@
   <p class="ds-help history-scroll-help" id="history-scroll-help">Desliza la tabla para consultar todas las columnas.</p>
   <div class="el-table-shell financial-history-scroll" role="region" aria-labelledby="financial-history-title" aria-describedby="history-scroll-help" tabindex="0">
     <table><thead><tr><th>Fecha registrada</th><th>Fecha efectiva</th><th>Movimiento</th><th>Referencia</th><th>Monto</th></tr></thead><tbody>
-    {% for evento in historial_financiero %}<tr><td>{{ evento.fecha|date:"d/m/Y H:i" }}</td><td>{% if evento.fecha_efectiva %}{{ evento.fecha_efectiva|date:"d/m/Y" }}{% else %}—{% endif %}</td><td>{{ evento.tipo }}</td><td>{{ evento.referencia|default:"—" }}</td><td>{% if evento.monto != None %}{{ evento.monto|floatformat:2 }}{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="5">Sin movimientos.</td></tr>{% endfor %}
+    {% for evento in historial_financiero %}<tr><td>{{ evento.fecha|date:"d/m/Y H:i" }}</td><td>{% if evento.fecha_efectiva %}{{ evento.fecha_efectiva|date:"d/m/Y" }}{% elif evento.fecha_pendiente %}Sin acreditar{% else %}—{% endif %}</td><td>{{ evento.tipo }}</td><td>{{ evento.referencia|default:"—" }}</td><td>{% if evento.monto != None %}{{ evento.monto|floatformat:2 }}{% else %}—{% endif %}</td></tr>{% empty %}<tr><td colspan="5">Sin movimientos.</td></tr>{% endfor %}
     </tbody></table>
   </div>
 </section>

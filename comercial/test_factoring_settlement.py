@@ -170,6 +170,37 @@ class FactoringSettlementTest(TestCase):
         cesion.refresh_from_db()
         return factura, cuenta, cesion
 
+    def test_f04_registro_sin_soporte_no_se_usa_como_fecha_del_ultimo_deposito(self):
+        from datetime import date
+        from django.template.loader import render_to_string
+
+        from comercial.application.invoice_finance import historial_financiero_cuenta
+
+        _, cuenta, cesion = self.assignment()
+        ejemplo = MovimientoFactoring.objects.create(
+            cesion=cesion, tipo="DEPOSITO", monto=250, fecha_efectiva=None,
+            fecha_tecnica_0017=date(2026, 12, 30),
+        )
+        # Usar otra instancia para no aprovechar una relación en caché.
+        cuenta.refresh_from_db()
+        historial, _ = historial_financiero_cuenta(cuenta)
+        fila, = (f for f in historial if f["tipo"] == "FACTORING · DEPOSITO")
+        self.assertEqual(fila["fecha"], ejemplo.fecha)
+        self.assertIsNone(fila["fecha_efectiva"])
+        cuadre = calcular_cuadre_factoring(cesion)
+        self.assertIsNone(cuadre.ultimo_deposito_en)
+        self.assertTrue(any("fecha efectiva" in causa for causa in cuadre.bloqueos))
+        for plantilla in ("_financial_history", "_factoring_section"):
+            html = render_to_string(
+                "comercial/o2c_full/" + plantilla + ".html",
+                {"cesion": cesion, "cuenta": cuenta, "historial_financiero": [fila]},
+            )
+            self.assertIn("Sin acreditar", html)
+            self.assertNotIn("<td>30/12/2026</td>", html)
+        ejemplo.refresh_from_db()
+        self.assertEqual(ejemplo.fecha_tecnica_0017, date(2026, 12, 30))
+        self.assertIsNone(ejemplo.fecha_efectiva)
+
     def test_pago_estatal_completo_no_cierra_con_deposito_insuficiente_y_reserva_cero(self):
         _, _, cesion = self.assignment(
             total="1000", saldo="800", cedido="800", reserve="0"

@@ -192,6 +192,7 @@ def historial_financiero_cuenta(cuenta):
             {
                 "fecha": movimiento.fecha,
                 "fecha_efectiva": movimiento.fecha_efectiva,
+                "fecha_pendiente": movimiento.fecha_efectiva is None,
                 "tipo": f"FACTORING · {movimiento.tipo}",
                 "referencia": movimiento.referencia,
                 "monto": movimiento.monto,
