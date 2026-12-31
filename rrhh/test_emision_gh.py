@@ -3,6 +3,7 @@ import json
 import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from io import BytesIO
 from threading import Barrier
@@ -328,6 +329,123 @@ class DocumentosGestionTests(EntornoGH, TestCase):
 
 
 class CatalogoYSeguridad(EntornoGH, TestCase):
+    def lector_documental(self, nombre, *, emite=False):
+        from django.contrib.auth.models import Permission
+        user = get_user_model().objects.create_user(nombre, nombre + "@example.test", "synthetic")
+        permisos = [("rrhh", "view_empleado"), ("nomina", "view_plantilladocumentorrhh"),
+                    ("documentos", "view_documento")]
+        if emite:
+            permisos += [("rrhh", "add_solicituddocumentorrhh"),
+                         ("rrhh", "change_solicituddocumentorrhh"), ("documentos", "add_documento")]
+        for app, codigo in permisos:
+            user.user_permissions.add(Permission.objects.get(content_type__app_label=app, codename=codigo))
+        return user
+
+    @contextmanager
+    def sesion_lector(self, user):
+        from unittest.mock import patch
+        self.client.force_login(user)
+        with patch("rrhh.access.empresa_operativa_usuario", return_value=self.empresa), \
+             patch("rrhh.access.estado_acceso_modulo_request", return_value=(True, True)):
+            yield
+
+    def test_original_confidencial_no_se_filtra_por_html_historial_o_reintento(self):
+        secreto = "FINALIDAD RESERVADA SOLO DEL EMISOR GH"
+        s = self.preparar(dict(entrada(self.emp, "LABORAL"), proposito=secreto))
+        self.emitir(s)
+        lector = self.lector_documental("lector-ajeno-mismo-tenant")
+        with self.sesion_lector(lector):
+            for path in (self.centro + f"?solicitud={s.pk}", self.ruta(s)):
+                for metodo in ("get", "head"):
+                    with self.subTest(path=path, metodo=metodo):
+                        response = getattr(self.client, metodo)(path)
+                        self.assertEqual(response.status_code, 404)
+                        self.assertNotIn(secreto.encode(), response.content)
+            # La respuesta idempotente tampoco permite alcanzar el original ajeno.
+            self.assertEqual(self.client.post(self.ruta(s), {"revision": s.snapshot["huella"]}).status_code, 404)
+            historial = self.client.get(self.centro)
+            self.assertEqual(historial.status_code, 200)
+            self.assertEqual(historial.context["recientes"].paginator.count, 0)
+            self.assertNotContains(historial, s.numero)
+            self.assertNotContains(historial, secreto)
+        self.assertEqual(Documento.objects.count(), 1)
+        s.refresh_from_db()
+        self.assertEqual(s.estado, "GENERADO")
+
+    def test_creador_no_superusuario_puede_consultar_y_reintentar_su_original(self):
+        creador = self.lector_documental("creador-documental", emite=True)
+        self.assertFalse(creador.is_superuser)
+        with self.sesion_lector(creador):
+            s = self.preparar(entrada(self.emp, "LABORAL"))
+            self.emitir(s)
+            self.assertEqual(s.documento.creado_por_id, creador.pk)
+            original = self.client.get(self.ruta(s)).content
+            self.assertContains(self.client.get(self.centro + f"?solicitud={s.pk}"), s.numero)
+            self.assertContains(self.client.get(self.centro), s.numero)
+            self.assertEqual(self.client.post(self.ruta(s), {"revision": s.snapshot["huella"]}).status_code, 302)
+            self.assertEqual(self.client.get(self.ruta(s)).content, original)
+        self.assertEqual(Documento.objects.count(), 1)
+
+    def test_revocacion_documental_oculta_original_del_creador_en_html_e_historial(self):
+        from django.contrib.auth.models import Permission
+        creador = self.lector_documental("creador-revocado", emite=True)
+        with self.sesion_lector(creador):
+            s = self.preparar(entrada(self.emp, "LABORAL"))
+            self.emitir(s)
+        creador.user_permissions.remove(Permission.objects.get(
+            content_type__app_label="documentos", codename="view_documento"))
+        with self.sesion_lector(creador):
+            for path in (self.centro + f"?solicitud={s.pk}", self.ruta(s)):
+                self.assertEqual(self.client.get(path).status_code, 404)
+            self.assertEqual(self.client.post(self.ruta(s), {"revision": s.snapshot["huella"]}).status_code, 404)
+            historial = self.client.get(self.centro)
+            self.assertEqual(historial.context["recientes"].paginator.count, 0)
+            self.assertNotContains(historial, s.numero)
+        self.assertEqual(Documento.objects.count(), 1)
+
+    def test_constancias_sin_fuente_se_guardan_como_borrador_sin_emitir(self):
+        for tipo in ("VACACIONES", "LICENCIA", "CAPACITACION"):
+            with self.subTest(tipo=tipo):
+                s = self.preparar(entrada(self.emp, tipo))
+                self.assertEqual(s.estado, "BORRADOR")
+                self.assertIsNone(s.documento_id)
+                self.assertTrue(s.snapshot["documental"]["alertas"])
+                pdf = self.client.get(self.ruta(s))
+                self.assertEqual(pdf.status_code, 200)
+                self.assertIn("BORRADOR", pdf_texto(pdf.content))
+                self.assertEqual(self.client.post(self.ruta(s), {"revision": s.snapshot["huella"]}).status_code, 409)
+        self.assertEqual(SolicitudDocumentoRRHH.objects.count(), 3)
+        self.assertFalse(Documento.objects.exists())
+
+    def test_identificador_de_fuente_ajena_conserva_denegacion_404(self):
+        from django.http import Http404
+        from .documentos_gh import componer
+        from .models import Capacitacion, LicenciaEmpleado, ParticipacionCapacitacion, SolicitudVacacion
+        otro_usuario = get_user_model().objects.create_user("fuente-otra-empresa")
+        otra_empresa = empresa_de_prueba(otro_usuario, "Otra empresa de fuentes")
+        otra_persona = empleado_prueba(otra_empresa, "AJENO-01")
+        hoy = timezone.localdate()
+        for empresa, persona in ((self.empresa, self.gh), (otra_empresa, otra_persona)):
+            parametros = dict(empresa=empresa, empleado=persona, desde=hoy, hasta=hoy, estado="APROBADA")
+            vacaciones = SolicitudVacacion.objects.create(**parametros, dias=1)
+            licencia = LicenciaEmpleado.objects.create(**parametros, tipo="Permiso ordinario")
+            curso = Capacitacion.objects.create(empresa=empresa, nombre="Curso ajeno", institucion="Escuela",
+                                               inicio=hoy, fin=hoy)
+            participacion = ParticipacionCapacitacion.objects.create(capacitacion=curso, empleado=persona,
+                                                                    resultado="ASISTIÓ")
+            for tipo, clave, fuente in (("VACACIONES", "aprobacion", vacaciones),
+                                       ("LICENCIA", "aprobacion", licencia),
+                                       ("CAPACITACION", "curso", participacion)):
+                with self.subTest(tipo=tipo, empresa=empresa.pk):
+                    s = self.preparar(entrada(self.emp, tipo))
+                    # Un identificador presente e indebido nunca se trata como dato ausente.
+                    s.preparacion[clave] = fuente.pk
+                    s.save(update_fields=["preparacion"])
+                    with self.assertRaises(Http404):
+                        componer(s, self.empresa)
+                    self.assertEqual(self.client.post(self.ruta(s), {"revision": s.snapshot["huella"]}).status_code, 404)
+        self.assertFalse(Documento.objects.exists())
+
     def test_historico_sin_snapshot_y_solicitud_de_preparacion(self):
         for estado in ("GENERADO", "BORRADOR"):
             s = SolicitudDocumentoRRHH.objects.create(
@@ -410,7 +528,8 @@ class CatalogoYSeguridad(EntornoGH, TestCase):
         s = self.preparar(entrada(self.emp,"LABORAL"))
         self.emitir(s)
         doc = s.documento
-        paths = [self.ruta(s), doc.archivo.url, reverse("documentos:descargar", args=[doc.pk])]
+        paths = [self.centro + f"?solicitud={s.pk}", self.ruta(s), doc.archivo.url,
+                 reverse("documentos:descargar", args=[doc.pk])]
         from rrhh import emision_gh
         for denegado in ("documentos.view_documento", "nomina.view_plantilladocumentorrhh"):
             with patch.object(emision_gh, "permitir", side_effect=lambda r,*p: denegado not in p), \

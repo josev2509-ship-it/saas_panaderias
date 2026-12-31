@@ -7,7 +7,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -84,6 +84,20 @@ def documentos_de_personal(request, empresa, qs):
     return qs.filter(~privado | (autorizados & (actual | historico)))
 
 
+def solicitudes_visibles(request, empresa):
+    """El HTML y el historial respetan la privacidad del original archivado.
+
+    Los borradores conservan la lectura GH existente; una solicitud con PDF
+    sólo es consultable cuando su documento también lo es. La subconsulta no
+    abre archivos ni crea registros.
+    """
+    tipos = [tipo for tipo in TIPOS if lectura(request, tipo)]
+    originales = documentos_visibles(request, empresa).order_by().values("pk")
+    return SolicitudDocumentoRRHH.objects.filter(
+        empresa=empresa, empleado__empresa=empresa, tipo__in=tipos,
+    ).filter(Q(documento__isnull=True) | Q(documento_id__in=originales))
+
+
 def evento(request, obj, accion, **ids):
     from .views import _audit
     _audit(request, obj, EventoAuditoria.Accion.EDITAR, accion, nuevos=ids)
@@ -152,8 +166,7 @@ def centro(request):
     opciones = [(k, v) for k, v in TIPOS.items() if lectura(request, k)]
     if not opciones:
         raise PermissionDenied
-    base = SolicitudDocumentoRRHH.objects.filter(empresa=empresa, empleado__empresa=empresa,
-                                                 tipo__in=dict(opciones)).select_related("empleado")
+    base = solicitudes_visibles(request, empresa).select_related("empleado")
     s = None
     if "solicitud" in request.GET:
         s = get_object_or_404(base, pk=identificador(request.GET.get("solicitud")))
@@ -342,7 +355,7 @@ def documento(request, empleado_id, tipo):
         if request.method == "POST":
             return HttpResponseBadRequest("Seleccione una versión revisada desde Documentos y cartas.")
         return informativo(empresa, tipo, "Sin solicitud seleccionada. Elija el expediente y sus datos.")
-    s = get_object_or_404(SolicitudDocumentoRRHH, empresa=empresa, tipo=tipo, empleado=empleado,
+    s = get_object_or_404(solicitudes_visibles(request, empresa), tipo=tipo, empleado=empleado,
                           pk=identificador(request.GET["solicitud"]))
     if request.method == "POST":
         try:

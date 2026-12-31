@@ -189,6 +189,9 @@ def datos_carta(s, extras, hoy, errores):
         from django.contrib.contenttypes.models import ContentType
         from auditoria.models import EventoAuditoria
         from .models import SolicitudVacacion, LicenciaEmpleado
+        if s.preparacion.get("aprobacion") in (None, ""):
+            errores.append("Seleccione el período aprobado del expediente para preparar esta constancia.")
+            return datos
         modelo = SolicitudVacacion if tipo == "VACACIONES" else LicenciaEmpleado
         registro = get_object_or_404(modelo, pk=s.preparacion.get("aprobacion"), empresa=s.empresa, empleado=e)
         # No get_for_model: una consulta no crea ContentType. No usar creado_en
@@ -220,6 +223,9 @@ def datos_carta(s, extras, hoy, errores):
                              fin_permiso_licencia=fecha(registro.hasta))
     if tipo == "CAPACITACION":
         from django.shortcuts import get_object_or_404
+        if s.preparacion.get("curso") in (None, ""):
+            errores.append("Seleccione la participación documentada del expediente para preparar esta constancia.")
+            return datos
         participacion = get_object_or_404(
             ParticipacionCapacitacion.objects.select_related("capacitacion"), empleado=e,
             pk=s.preparacion.get("curso"), capacitacion__empresa=s.empresa,
