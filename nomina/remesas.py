@@ -168,6 +168,27 @@ def _audit(context, remesa, description):
     )
 
 
+def _validar_cobertura_temporal(obligacion, linea, fecha, monto):
+    """El egreso consume desde su fecha; el retorno libera desde la suya, no antes."""
+    # La obligación ya está bloqueada, igual que en revertir_remesa. No basta
+    # mirar el disponible actual ni el corte inicial: también hay tramos posteriores.
+    cambios = {fecha: monto}
+    historial = obligacion.remesas.filter(
+        empresa_id=obligacion.empresa_id, linea=linea
+    ).values_list("fecha", "monto", "retorno__fecha")
+    for salida, importe, retorno in historial:
+        cambios[salida] = cambios.get(salida, ZERO) + importe
+        if retorno is not None:
+            if retorno < salida:
+                raise ValidationError("El retorno de la remesa precede a su egreso.")
+            cambios[retorno] = cambios.get(retorno, ZERO) - importe
+    aplicado = ZERO
+    for dia in sorted(cambios):
+        aplicado += cambios[dia]
+        if dia >= fecha and aplicado > linea.credito:
+            raise ValidationError("La remesa supera la cobertura del pasivo en el período solicitado.")
+
+
 @transaction.atomic
 def remitir(*, context, obligacion, linea, acreedor, cuenta, monto, fecha, referencia, clave):
     _authorize(context)
@@ -205,6 +226,7 @@ def remitir(*, context, obligacion, linea, acreedor, cuenta, monto, fecha, refer
     if (not line or monto > line["pendiente"] or fecha < line["linea"].asiento.fecha
             or not line["linea"].cuenta.activa or not line["linea"].cuenta.acepta_movimientos):
         raise ValidationError("Importe, fecha o partida sin cobertura en el pasivo.")
+    _validar_cobertura_temporal(src, line["linea"], fecha, monto)
     expected, banks = destino(context, line)
     creditor = Proveedor.objects.select_for_update().filter(
         empresa=context.empresa, pk=acreedor.pk, estado="ACTIVO", bloqueado=False,
