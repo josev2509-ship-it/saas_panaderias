@@ -54,7 +54,7 @@
 </article>
 {% if not solicitud.documento_id and not contenido.alertas and puede_emitir %}
 <section class="gh-card">
-  <div class="gh-row"><div><h2>¿Está correcto el documento?</h2>
+  <div class="gh-emision"><div><h2>¿Está correcto el documento?</h2>
   <p class="muted">Se archivará la versión revisada. La emisión no equivale a firma ni a pago.</p></div>
   <form method="post" action="{{ pdf }}?solicitud={{ solicitud.pk }}">{% csrf_token %}
     <input type="hidden" name="revision" value="{{ solicitud.snapshot.huella }}">
