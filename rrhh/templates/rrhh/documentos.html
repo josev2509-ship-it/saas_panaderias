@@ -1,4 +1,135 @@
-{% extends "base.html" %}{% block content %}<section class="el-page"><header class="el-page-header"><div><nav class="el-breadcrumbs"><a href="/">Inicio</a> / <a href="{% url 'rrhh:dashboard' %}">Gestión Humana</a> / Documentos y cartas</nav><h1>Documentos y cartas</h1><p>Flujo controlado: tipo de documento → empleado → autocompletar → vista previa → PDF.</p></div><div class="ds-actions"><a class="ds-btn ds-btn--secondary" href="{% url 'rrhh:dashboard' %}">Gestión Humana</a><a class="ds-btn ds-btn--secondary" href="/">Inicio</a></div></header>
-<div class="rrhh-doc-workflow"><article class="ds-card"><h2>1. Preparar documento</h2><form method="post" class="ds-enterprise-form">{% csrf_token %}<div class="ds-form-grid">{% for field in form %}<div class="ds-field"><label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>{{ field }}{{ field.errors }}</div>{% endfor %}</div><button class="ds-btn" type="submit">Autocompletar y previsualizar</button></form></article>
-{% if solicitud %}<article class="ds-card rrhh-doc-preview"><span class="ds-badge">{{ solicitud.numero }}</span><h2>2. Vista previa</h2><p><strong>{{ solicitud.get_tipo_display }}</strong></p><p>{{ solicitud.empleado }}</p><dl><dt>Puesto</dt><dd>{{ solicitud.snapshot.puesto }}</dd><dt>Departamento</dt><dd>{{ solicitud.snapshot.departamento }}</dd><dt>Lugar de trabajo</dt><dd>{{ solicitud.snapshot.lugar_trabajo }}</dd>{% if solicitud.entidad_financiera %}<dt>Entidad financiera</dt><dd>{{ solicitud.entidad_financiera.nombre }}</dd>{% endif %}<dt>Propósito</dt><dd>{{ solicitud.proposito|default:"Solicitud de la persona interesada" }}</dd></dl><div class="ds-actions"><a class="ds-btn ds-btn--secondary" target="_blank" href="{% url 'nomina:documento_empleado' solicitud.empleado_id solicitud.tipo %}?solicitud={{ solicitud.pk }}">Vista previa PDF</a><form method="post" action="{% url 'nomina:documento_empleado' solicitud.empleado_id solicitud.tipo %}?solicitud={{ solicitud.pk }}">{% csrf_token %}<button class="ds-btn" type="submit">Generar y archivar PDF</button></form></div></article>{% endif %}</div>
-<article class="ds-card"><h2>Documentos recientes</h2><div class="el-table-shell"><table><thead><tr><th>Número</th><th>Tipo</th><th>Empleado</th><th>Estado</th><th>Acción</th></tr></thead><tbody>{% for x in recientes %}<tr><td>{{ x.numero }}</td><td>{{ x.get_tipo_display }}</td><td>{{ x.empleado }}</td><td>{{ x.estado }}</td><td><a href="?solicitud={{ x.pk }}">Abrir</a></td></tr>{% empty %}<tr><td colspan="5">No hay solicitudes documentales.</td></tr>{% endfor %}</tbody></table></div></article></section>{% endblock %}
+{% extends "base.html" %}
+{% block content %}
+{% include "rrhh/documentos_gh_estilos.html" %}
+<main class="gh-paper">
+<header class="gh-top">
+  <div><nav><a href="{% url 'rrhh:dashboard' %}">Gestión Humana</a> / Documentos</nav>
+    <h1>Documentos y cartas</h1>
+  </div>
+  <div class="gh-row">
+    {% if puede_designar %}<a href="{% url 'rrhh:configurar_firma_gh' %}">Firma de Gestión Humana</a>{% endif %}
+    {% if solicitud %}<a class="ds-btn ds-btn--secondary" href="{% url 'rrhh:documentos_centro' %}">Nueva preparación</a>{% endif %}
+  </div>
+</header>
+{% if solicitud and not editando %}
+<section class="gh-card">
+  <div class="gh-row">
+    <div><span class="gh-brow">{{ solicitud.numero|default:"Registro anterior" }} · versión {{ solicitud.version }}</span>
+      <h2>{{ solicitud.get_tipo_display }}</h2></div>
+    <span class="gh-chip">{{ solicitud.estado|title }}</span>
+  </div>
+  {% if contenido %}
+    {% url 'nomina:documento_empleado' solicitud.empleado_id solicitud.tipo as pdf %}
+    {% if contenido.alertas %}
+      <div class="gh-alert" role="alert"><strong>Borrador · no emitible</strong>
+        <ul>{% for aviso in contenido.alertas %}<li>{{ aviso }}</li>{% endfor %}</ul></div>
+    {% endif %}
+    <div class="gh-row" style="margin-top:1rem">
+      <a class="ds-btn ds-btn--secondary" target="_blank" rel="noopener" href="{{ pdf }}?solicitud={{ solicitud.pk }}">{% if solicitud.documento_id %}Abrir PDF original{% else %}Revisar PDF completo{% endif %}</a>
+      {% if solicitud.documento_id %}
+        <a class="ds-btn" href="{{ pdf }}?solicitud={{ solicitud.pk }}&amp;download=1">Descargar original</a>
+        <span class="gh-meta">Archivado el {{ solicitud.emitido_en|date:"d/m/Y H:i" }} · {{ solicitud.snapshot.sha256|slice:":12" }}</span>
+      {% elif puede_corregir %}<a href="?solicitud={{ solicitud.pk }}&amp;editar=1">Completar borrador</a>{% endif %}
+    </div>
+  {% else %}
+    <p class="gh-info">Solicitud anterior sin PDF enlazado. Consulte el archivo privado del expediente. No se reconstruye un original con datos actuales.</p>
+    <a href="{% url 'rrhh:empleado_360' solicitud.empleado_id %}">Abrir expediente</a>
+  {% endif %}
+</section>
+{% if contenido %}
+<article class="gh-content" aria-label="Documento completo" id="revision">
+ <header class="gh-head">
+    {% if contenido.logo %}<img alt="Logo institucional" src="data:image/png;base64,{{ contenido.logo.imagen }}">{% endif %}
+    <strong>{{ contenido.membrete.nombre }}</strong>
+    <div>{{ contenido.membrete.direccion }} · {{ contenido.membrete.ciudad }}</div>
+    <div>RNC {{ contenido.membrete.rnc }} · Tel. {{ contenido.membrete.telefono }} · {{ contenido.membrete.correo }}</div>
+ </header>
+ <div class="gh-meta gh-row"><span>{{ contenido.numero }} · v{{ contenido.version }}</span><span>{{ contenido.lugar_fecha }}</span></div>
+ <h2>{{ contenido.titulo }}</h2>
+ {% for estilo, texto in contenido.bloques %}
+  {% if estilo == 'titulo' %}<h3>{{ texto }}</h3>{% else %}<div class="gh-text">{{ texto }}</div>{% endif %}
+ {% endfor %}
+ {% for firma in contenido.firmas %}<div class="gh-sign">{{ firma }}</div>{% endfor %}
+ {% if contenido.pie %}<p class="gh-meta">{{ contenido.pie|linebreaksbr }}</p>{% endif %}
+</article>
+{% if not solicitud.documento_id and not contenido.alertas and puede_emitir %}
+<section class="gh-card">
+  <div class="gh-row"><div><h2>¿Está correcto el documento?</h2>
+  <p class="muted">Se archivará la versión revisada. La emisión no equivale a firma ni a pago.</p></div>
+  <form method="post" action="{{ pdf }}?solicitud={{ solicitud.pk }}">{% csrf_token %}
+    <input type="hidden" name="revision" value="{{ solicitud.snapshot.huella }}">
+    <button type="submit" class="ds-btn">Emitir y archivar PDF</button>
+  </form></div>
+</section>
+{% endif %}
+{% endif %}
+{% else %}
+<section class="gh-card">
+ <span class="gh-brow">Paso 1 · Expediente</span>
+ <h2>¿Qué documento necesita?</h2>
+ <form method="get" action="{% url 'rrhh:documentos_centro' %}">
+  <div class="gh-grid">
+   <div><label for="{{ form.empleado.id_for_label }}">Persona del expediente</label>{{ form.empleado }}{{ form.empleado.errors }}</div>
+   <div><label for="{{ form.tipo.id_for_label }}">Tipo de documento</label>{{ form.tipo }}{{ form.tipo.errors }}</div>
+  </div>
+  <div class="gh-row"><span class="muted">Cambiar de expediente inicia otra preparación.</span><button class="ds-btn ds-btn--secondary">Cargar datos del expediente</button></div>
+ </form>
+</section>
+{% if form.modalidad and fuentes %}
+<section class="gh-card">
+ <span class="gh-brow">Paso 2 · {{ form.modalidad }}</span>
+ <h2>Preparar y comprobar</h2>
+ <div class="gh-info"><strong>{{ fuentes.nombres }} {{ fuentes.apellidos }}</strong> · {{ fuentes.codigo }}
+ <small>{{ fuentes.puesto.nombre }} · {{ fuentes.departamento.nombre }} · Ingreso: {{ fuentes.fecha_ingreso|date:"d/m/Y" }}</small></div>
+ {% if form.modalidad == 'CONTRATO' or form.modalidad == 'TEMPORAL' %}
+ <p class="muted">Elija la versión de contrato. Se tomarán su salario, lugar, jornada, funciones y anexos registrados. Solo se usan los complementos si faltan esos datos. Este modelo requiere salario mensual pagadero en dos quincenas. La selección no cambia lo firmado.</p>
+ {% if form.modalidad == 'TEMPORAL' %}<p class="gh-info">No basta una fecha final. Revise los hechos del expediente, el soporte y el supuesto temporal. La modalidad por obra no corresponde a este modelo.</p>{% endif %}
+ {% endif %}
+ {% if puede_preparar or editando %}
+ <form method="post" autocomplete="off">{% csrf_token %}
+   {{ form.empleado.as_hidden }}{{ form.tipo.as_hidden }}
+   {% if editando %}<input type="hidden" name="edicion" value="{{ solicitud.snapshot.huella }}">{% endif %}
+   {{ form.non_field_errors }}
+   <div class="gh-grid">
+     {% for field in form %}
+       {% if field.name != 'empleado' and field.name != 'tipo' and field.name != 'revisar' and field.name != 'confirmar' %}
+       <div><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}{{ field.errors }}
+         {% if field.help_text %}<small class="helptext">{{ field.help_text }}</small>{% endif %}
+       </div>
+       {% endif %}
+     {% endfor %}
+   </div>
+   <div class="gh-confirm">
+     {% if form.revisar %}<label>{{ form.revisar }}{{ form.revisar.label }}</label>{{ form.revisar.errors }}{% endif %}
+     <label>{{ form.confirmar }}{{ form.confirmar.label }}</label>{{ form.confirmar.errors }}
+   </div>
+   <div class="gh-row">
+     <span class="muted">Si falta un dato, se guarda el borrador y se indican los pendientes.</span>
+     <button class="ds-btn" type="submit">Guardar y revisar documento</button>
+   </div>
+ </form>
+ {% else %}<p class="gh-info">Su acceso permite consultar, no preparar ni emitir.</p>{% endif %}
+</section>
+{% endif %}
+{% endif %}
+<section class="gh-card">
+ <div class="gh-row"><h2>Historial de documentos</h2><span class="gh-meta">{{ recientes.paginator.count }} solicitudes · acceso privado</span></div>
+ <ul class="gh-list">{% for x in recientes %}
+ <li class="gh-row"><div><a class="gh-doclink" href="?solicitud={{ x.pk }}">{{ x.get_tipo_display }}</a>
+ <span class="gh-block">{{ x.snapshot.empleado|default:x.empleado }}</span>
+ <small class="muted">{{ x.numero }} · {{ x.creado_en|date:"d/m/Y" }}</small></div>
+ <span class="gh-chip">{{ x.estado|title }}</span></li>
+ {% empty %}<li class="muted">Las preparaciones guardadas aparecerán aquí.</li>{% endfor %}</ul>
+ {% if recientes.has_other_pages %}
+ <nav class="gh-row" aria-label="Páginas del historial">
+   {% if recientes.has_previous %}<a href="?pagina={{ recientes.previous_page_number }}">Más recientes</a>{% endif %}
+   <span>Página {{ recientes.number }} de {{ recientes.paginator.num_pages }}</span>
+   {% if recientes.has_next %}<a href="?pagina={{ recientes.next_page_number }}">Más antiguas</a>{% endif %}
+ </nav>
+ {% endif %}
+</section>
+<section class="gh-card"><details><summary>Modelos en preparación · sin emisión</summary>
+ {% for codigo,motivo in en_preparacion.items %}<p>{% for clave,nombre in catalogo.items %}{% if clave == codigo %}<strong>{{ nombre }}</strong>{% endif %}{% endfor %} — {{ motivo }}</p>{% endfor %}
+</details></section>
+</main>
+{% endblock %}

@@ -168,6 +168,41 @@ class LiquidacionForm(TenantForm):
 
 
 class PlantillaDocumentoForm(TenantForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["cuerpo"].required = False
+        self.fields["cuerpo"].label = "Cuerpo · complemento de Gestión Humana o texto de reporte"
+        self.fields["cuerpo"].help_text = (
+            "En los modelos GH el texto se añade al cuerpo oficial, nunca sustituye sus cláusulas. "
+            "Texto plano; variables comunes: {{empleado}}, {{empresa}}, {{puesto}} y {{fecha_ingreso}}."
+        )
+        self.fields["encabezado"].help_text = "Complemento debajo del asunto. El membrete procede de Mi empresa."
+        for name in ("firmante", "cargo_firmante"):
+            self.fields[name].help_text = "Solo reportes de nómina. No sustituye las designaciones de empresa ni de GH."
+
+    def clean(self):
+        data = super().clean()
+        from rrhh.catalogo_gh import CONTRATOS, variables, resolver
+        from rrhh.models import SolicitudDocumentoRRHH
+        tipo = data.get("tipo")
+        if tipo in dict(SolicitudDocumentoRRHH.TIPOS):
+            keys = variables(tipo) | {
+                "empresa", "rnc", "direccion_empresa", "empleado", "codigo_empleado", "puesto",
+                "departamento", "fecha_ingreso", "nombre_empresa", "fecha_emision", "nombre_puesto",
+            }
+            for name, limite in (("cuerpo", 12000), ("encabezado", 1200), ("pie", 320)):
+                value = data.get(name, "")
+                if len(value) > limite:
+                    self.add_error(name, "Supera el máximo de %d caracteres." % limite)
+                try:
+                    resolver(value, dict.fromkeys(keys, "texto"))
+                except ValidationError as exc:
+                    self.add_error(name, exc)
+            for name in ("firmante", "cargo_firmante"):
+                if data.get(name) and (not self.instance.pk or data[name] != getattr(self.instance, name)):
+                    self.add_error(name, "La firma se configura en Mi empresa o en Gestión Humana, no en la plantilla.")
+        return data
+
     class Meta:
         model = PlantillaDocumentoRRHH
         exclude = ("empresa", "creado_en")

@@ -472,7 +472,8 @@ class PrestacionLaboral(models.Model):
 
 
 class PlantillaDocumentoRRHH(Base):
-    TIPOS = [("VOLANTE", "Volante de pago"), ("NOMINA", "Resumen de nómina"), ("PRESTACIONES", "Cálculo de prestaciones"), ("LIQUIDACION", "Carta de liquidación"), ("LABORAL", "Carta laboral"), ("CONSULAR", "Carta consular"), ("BANCARIA", "Carta bancaria"), ("CONTRATO", "Contrato"), ("ANEXO", "Anexo de funciones")]
+    TIPOS = [("VOLANTE", "Volante de pago"), ("NOMINA", "Resumen de nómina"), ("PRESTACIONES", "Cálculo de prestaciones"), ("LIQUIDACION", "Carta de liquidación"), ("LABORAL", "Carta laboral"), ("CONSULAR", "Carta consular"), ("BANCARIA", "Carta bancaria"), ("CONTRATO", "Contrato por tiempo indefinido (fijo)"), ("ANEXO", "Anexo de funciones")]
+    TIPOS += [("TEMPORAL", "Contrato por cierto tiempo (temporal)"), ("EXPEDIENTE", "Ficha privada"), ("REGALIA", "Salario de Navidad"), ("CAPACITACION", "Constancia de capacitación"), ("VACACIONES", "Constancia de vacaciones aprobadas"), ("LICENCIA", "Constancia de permiso o licencia aprobado")]
     tipo = models.CharField(max_length=20, choices=TIPOS)
     encabezado = models.TextField(blank=True)
     firmante = models.CharField(max_length=150, blank=True)

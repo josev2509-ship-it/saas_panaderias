@@ -20,3 +20,13 @@ class DocumentoAdmin(admin.ModelAdmin):
         "version", "documento_anterior", "creado_por", "content_type", "object_id",
         "fecha_creacion", "fecha_actualizacion",
     )
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.es_laboral_archivado:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.es_laboral_archivado:
+            return False
+        return super().has_delete_permission(request, obj)

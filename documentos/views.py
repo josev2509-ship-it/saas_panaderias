@@ -112,6 +112,16 @@ def documento_descargar(request, pk):
     if salida:
         return salida
     documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
+    if hasattr(documento, "emision_gh"):
+        # El registro de emisión ya contiene la auditoría de mutación. La
+        # consulta es una lectura y comparte hash y permisos con el centro.
+        from rrhh.emision_gh import adjunto, respuesta_pdf
+        return respuesta_pdf(adjunto(documento.emision_gh, request), f"GH-{pk}", True)
+    if documento.es_laboral_archivado:
+        response = FileResponse(documento.archivo.open("rb"), as_attachment=True,
+                                filename=documento.nombre_original)
+        response["Cache-Control"] = "private, no-store"
+        return response
     registrar_evento(
         empresa=empresa, usuario=request.user, request=request, objeto=documento.content_object,
         modulo="documentos", accion=EventoAuditoria.Accion.DESCARGAR_DOCUMENTO,

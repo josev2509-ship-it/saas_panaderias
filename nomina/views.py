@@ -596,7 +596,9 @@ def prestacion_pdf(request, pk):
 @gestion_humana_requerida("nomina.view_liquidacionlaboral")
 def liquidacion_carta(request, pk):
     obj = get_object_or_404(LiquidacionLaboral.objects.select_related("empleado"), empresa=_e(request), pk=pk)
-    return _download(settlement_pdf(obj, letter=True), "application/pdf", f"carta-liquidacion-{obj.empleado.codigo}.pdf", inline=request.GET.get("download") != "1")
+    from django.urls import reverse
+    return redirect(reverse("rrhh:documentos_centro") +
+                    f"?tipo=LIQUIDACION&empleado={obj.empleado_id}&liquidacion={obj.pk}")
 
 
 @login_required
@@ -658,26 +660,8 @@ def prestamo_pdf(request, pk):
 @login_required
 @gestion_humana_requerida("nomina.view_plantilladocumentorrhh")
 def documento_empleado(request, empleado_id, tipo):
-    kind = tipo.upper()
-    allowed = {"CONTRATO", "TEMPORAL", "LABORAL", "CONSULAR", "BANCARIA", "ANEXO", "EXPEDIENTE"}
-    if kind not in allowed:
-        return HttpResponse("Tipo documental no permitido.", status=404)
-    employee = get_object_or_404(Empleado.objects.select_related("empresa", "puesto", "departamento", "centro", "supervisor"), empresa=_e(request), pk=empleado_id)
-    document_request = None
-    if request.GET.get("solicitud"):
-        document_request = get_object_or_404(SolicitudDocumentoRRHH.objects.select_related("entidad_financiera"), empresa=_e(request), empleado=employee, pk=request.GET["solicitud"], tipo=kind)
-    content = employee_document_pdf(employee, kind, document_request=document_request)
-    if request.method == "POST":
-        doc_type, _ = TipoDocumento.objects.get_or_create(empresa=_e(request), codigo=f"RRHH-{kind}", defaults={"nombre": f"Documento laboral {kind.title()}"})
-        document = crear_documento_asociado(empresa=_e(request), objeto=employee, usuario=request.user, request=request,
-            archivo=ContentFile(content, name=f"{kind.lower()}-{employee.codigo}.pdf"), titulo=f"{kind.title()} · {employee.nombres} {employee.apellidos}", tipo_documento=doc_type)
-        _audit(request, employee, f"Documento laboral {kind} generado y archivado.", after={"documento_id": document.pk})
-        if document_request:
-            document_request.estado = "GENERADO"
-            document_request.save(update_fields=["estado"])
-        messages.success(request, "Documento generado y vinculado al expediente digital.")
-        return redirect("documentos:detalle", document.pk)
-    return _download(content, "application/pdf", f"{kind.lower()}-{employee.codigo}.pdf", inline=True)
+    from rrhh.emision_gh import documento
+    return documento(request, empleado_id, tipo.upper())
 
 
 @login_required
@@ -865,6 +849,11 @@ def regalia_detalle(request, pk):
     ).prefetch_related("pagos__historial").first()
     return render(request, "nomina/regalia_detalle.html", {
         "obj": item,
+        "puede_preparar_constancia": not item.requiere_revision and item.estado in (
+            "APROBADA", "PENDIENTE_PAGO", "PAGADA",
+        ) and all(gestion_permitida(request, permiso) for permiso in (
+            "rrhh.view_empleado", "nomina.view_plantilladocumentorrhh", "rrhh.add_solicituddocumentorrhh",
+        )),
         "fuentes": item.fuentes_detalle.order_by("cobertura_desde", "pk"),
         "versiones": historial_informes(item),
         "revision_historica": check_internal_consistency(obligation) if obligation and obligation.reconocida_en
