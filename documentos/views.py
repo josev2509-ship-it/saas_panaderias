@@ -14,32 +14,8 @@ from .models import Documento, TipoDocumento
 from .services import (
     anular_documento, crear_documento_asociado, reemplazar_documento,
     resolver_objeto_permitido,
+    documentos_visibles,
 )
-
-
-def _visibles(request, empresa):
-    """Las pantallas generales de documentos no son un atajo a la cartera P2P."""
-    from compras import cartera
-    from compras.models import Proveedor
-
-    qs = Documento.sin_comprobantes_nomina().filter(empresa=empresa)
-    origenes = (
-        (Proveedor.objects.filter(empresa=empresa), "compras.view_proveedor"),
-        (cartera.facturas(empresa), cartera.VER_FACTURA),
-        (cartera.cuentas(empresa), cartera.VER_CXP),
-        (cartera.ordenes_pago(empresa), cartera.VER_ORDEN),
-    )
-    for origen, permiso in origenes:
-        ct = origen.model._meta
-        tipo = Q(content_type__app_label=ct.app_label, content_type__model=ct.model_name)
-        if not request.user.has_perms(("documentos.view_documento", permiso)):
-            qs = qs.exclude(tipo)
-            continue
-        acceso = Q(object_id__in=origen.order_by().values("pk"))
-        if not request.user.is_superuser:
-            acceso &= Q(confidencial=False) | Q(creado_por=request.user)
-        qs = qs.filter(~tipo | acceso)
-    return qs
 
 
 def _empresa(request):
@@ -55,7 +31,7 @@ def documentos_lista(request):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    qs = _visibles(request, empresa).select_related("tipo_documento", "creado_por")
+    qs = documentos_visibles(request, empresa).select_related("tipo_documento", "creado_por")
     q = request.GET.get("q", "").strip()
     if q:
         qs = qs.filter(Q(titulo__icontains=q) | Q(nombre_original__icontains=q))
@@ -122,7 +98,7 @@ def documento_detalle(request, pk):
     if salida:
         return salida
     documento = get_object_or_404(
-        _visibles(request, empresa).select_related("tipo_documento", "creado_por", "documento_anterior"),
+        documentos_visibles(request, empresa).select_related("tipo_documento", "creado_por", "documento_anterior"),
         pk=pk, empresa=empresa,
     )
     return render(request, "documentos/documento_detalle.html", {
@@ -135,7 +111,7 @@ def documento_descargar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(_visibles(request, empresa), pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
     registrar_evento(
         empresa=empresa, usuario=request.user, request=request, objeto=documento.content_object,
         modulo="documentos", accion=EventoAuditoria.Accion.DESCARGAR_DOCUMENTO,
@@ -154,7 +130,7 @@ def documento_reemplazar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(_visibles(request, empresa), pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
     form = ReemplazoDocumentoForm(request.POST, request.FILES)
     if form.is_valid():
         try:
@@ -179,7 +155,7 @@ def documento_anular(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(_visibles(request, empresa), pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
     try:
         anular_documento(documento=documento, usuario=request.user, request=request)
     except ValidationError as error:

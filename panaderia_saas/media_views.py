@@ -26,6 +26,7 @@ def _field_for_user(request, name):
     from comercial.models_o2c4 import EvidenciaEntrega
     from conduces.models import Empresa, Factura
     from documentos.models import Documento
+    from documentos.services import documentos_visibles
     from nomina.models import PagoNomina, PrestamoEmpleado, ReciboNomina
     from rrhh.models import DocumentoEmpleado, Empleado
 
@@ -47,8 +48,9 @@ def _field_for_user(request, name):
         if permission and not request.user.has_perm(permission):
             continue
         qs = model.objects
-        if model is Documento and not permission:
-            qs = Documento.sin_comprobantes_nomina()
+        if model is Documento:
+            # La ruta alternativa debe filtrar el objeto antes de abrir su archivo.
+            qs = documentos_visibles(request, empresa)
         obj = qs.filter(**tenant_filter, **{field_name: name}).only(field_name).first()
         if obj is not None:
             field = getattr(obj, field_name)

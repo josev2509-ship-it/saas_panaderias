@@ -188,3 +188,29 @@ def anular_documento(*, documento, usuario=None, request=None):
     registrar_operacion_documental_p2p(documento=documento,accion="ANULACION",usuario=usuario,request=request)
     _emitir_documento_crm(documento,"ANULACION",usuario)
     return documento
+
+
+def documentos_visibles(request, empresa):
+    """Las pantallas generales de documentos no son un atajo a la cartera P2P."""
+    from django.db.models import Q
+    from compras import cartera
+    from compras.models import Proveedor
+
+    qs = Documento.sin_comprobantes_nomina().filter(empresa=empresa)
+    origenes = (
+        (Proveedor.objects.filter(empresa=empresa), "compras.view_proveedor"),
+        (cartera.facturas(empresa), cartera.VER_FACTURA),
+        (cartera.cuentas(empresa), cartera.VER_CXP),
+        (cartera.ordenes_pago(empresa), cartera.VER_ORDEN),
+    )
+    for origen, permiso in origenes:
+        ct = origen.model._meta
+        tipo = Q(content_type__app_label=ct.app_label, content_type__model=ct.model_name)
+        if not request.user.has_perms(("documentos.view_documento", permiso)):
+            qs = qs.exclude(tipo)
+            continue
+        acceso = Q(object_id__in=origen.order_by().values("pk"))
+        if not request.user.is_superuser:
+            acceso &= Q(confidencial=False) | Q(creado_por=request.user)
+        qs = qs.filter(~tipo | acceso)
+    return qs
