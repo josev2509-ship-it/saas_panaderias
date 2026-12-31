@@ -337,14 +337,14 @@ class PayrollPaymentsAccountingTests(TestCase):
             empresa=self.company, cuenta=self.bank, tipo="EGRESO", fecha=date(2026, 12, 20),
             monto=Decimal("9000.00"), referencia="BANCO:EXISTENTE",
         )
-        prior = AsientoContable.objects.create(
-            empresa=self.company, numero="ASI-MOV", periodo=PeriodoContable.objects.get(
-                empresa=self.company, anio=2026, mes=12
-            ), diario=DiarioContable.objects.get(empresa=self.company, codigo="GENERAL"),
-            fecha=date(2026, 12, 20), concepto="Movimiento ya contabilizado", moneda=self.currency,
-            estado="CONTABILIZADO", origen_tipo="MOVIMIENTO_TESORERIA", origen_id=str(movement.pk),
-            clave_idempotencia="movement-existing-accounting", total_debito=Decimal("9000.00"),
-            total_credito=Decimal("9000.00"), creado_por=self.user,
+        from contabilidad.api import contabilizar
+        prior = contabilizar(
+            context=self.context, origen_tipo="MOVIMIENTO_TESORERIA", origen_id=movement.pk,
+            fecha=movement.fecha, moneda=self.currency, concepto="Movimiento ya contabilizado",
+            lineas=[
+                {"cuenta": CuentaContable.objects.get(plan=self.plan, codigo="2101"), "debito": movement.monto},
+                {"cuenta": CuentaContable.objects.get(plan=self.plan, codigo="1101"), "credito": movement.monto},
+            ],
         )
         before = MovimientoTesoreria.objects.count()
         payment = register_payment(

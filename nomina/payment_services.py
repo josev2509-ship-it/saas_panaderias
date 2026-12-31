@@ -600,12 +600,32 @@ def register_payment(
                 or prior_entry.total_credito != movement.monto):
             raise ValidationError("El asiento previo no concilia con el egreso.")
         if obligation.regalia_id:
-            accounts = _rule_accounts(context, "REGALIA_RECONOCIMIENTO", ("pasivo_regalia",))
-            applied_debit = sum((i.debito - i.credito for i in prior_entry.lineas.filter(
-                cuenta=accounts["pasivo_regalia"]
-            )), ZERO)
-            if applied + amount > applied_debit:
+            liability = _rule_accounts(context, "REGALIA_RECONOCIMIENTO", ("pasivo_regalia",))["pasivo_regalia"]
+        else:
+            # La primera partida acreedora del devengo corresponde al neto, antes de
+            # retenciones y aportes. No sustituir la cuenta histórica por la regla de hoy.
+            accrual = AsientoContable.objects.select_for_update(of=("self",)).filter(
+                pk=obligation.asiento_reconocimiento_id, empresa=context.empresa,
+                moneda=obligation.moneda, estado="CONTABILIZADO",
+                origen_tipo="NOMINA_RECONOCIMIENTO", origen_id=str(obligation.pk),
+            ).first()
+            credits = list(accrual.lineas.select_related("cuenta__plan").filter(
+                credito__gt=ZERO
+            ).order_by("pk")) if accrual else []
+            if (not credits or credits[0].credito != obligation.importe_reconocido
+                    or credits[0].debito or credits[0].cuenta.empresa_id != context.empresa.pk
+                    or credits[0].cuenta.plan.empresa_id != context.empresa.pk
+                    or credits[0].cuenta.tipo != "PASIVO" or credits[0].cuenta.naturaleza != "CREDITO"
+                    or sum(row.cuenta_id == credits[0].cuenta_id for row in credits) != 1):
+                raise ValidationError("No se identifica el pasivo del neto reconocido.")
+            liability = credits[0].cuenta
+        applied_debit = sum((i.debito - i.credito for i in prior_entry.lineas.filter(
+            cuenta=liability
+        )), ZERO)
+        if applied + amount > applied_debit:
+            if obligation.regalia_id:
                 raise ValidationError("El egreso previo no aplicó el importe al pasivo de regalía.")
+            raise ValidationError("El egreso no cancela el pasivo del neto de nómina por el importe acumulado.")
         if (prior_entry.diario.empresa_id != context.empresa.pk or prior_entry.periodo.empresa_id != context.empresa.pk
                 or prior_entry.periodo.estado != "ABIERTO"):
             raise ValidationError("El período de origen no permite aplicaciones.")
@@ -663,7 +683,8 @@ def reverse_payment(*, context, payment, reason):
     movement = MovimientoTesoreria.objects.select_for_update().get(
         pk=payment.movimiento_tesoreria_id, empresa=context.empresa
     )
-    if obligation.regalia_id and timezone.localdate() < payment.fecha:
+    reversal_date = timezone.localdate()
+    if reversal_date < payment.fecha:
         raise ValidationError("No puede revertir antes de la fecha del pago.")
     if movement.conciliado:
         raise ValidationError("Debe deshacer la conciliación antes de revertir el pago.")
@@ -674,7 +695,7 @@ def reverse_payment(*, context, payment, reason):
         type(source).objects.select_for_update().get(pk=source.pk, empresa=context.empresa)
         dto = revertir_egreso(
             context=context, origen_tipo="PAGO_NOMINA", origen_id=payment.pk, motivo=reason,
-            fecha_reversion=timezone.localdate() if obligation.regalia_id else None,
+            fecha_reversion=reversal_date,
         )
         payment.movimiento_reverso = MovimientoTesoreria.objects.get(pk=dto.id)
     if payment.asiento_pago_id:
@@ -685,6 +706,8 @@ def reverse_payment(*, context, payment, reason):
             raise ValidationError("Solo se desvinculan pagos con asiento vigente en período abierto.")
         if entry.origen_tipo in {"PAGO_NOMINA", "PAGO_REGALIA"} and entry.origen_id == str(payment.pk):
             reversed_entry = revertir_asiento(context=context, asiento=entry, motivo=reason)
+            if reversed_entry.fecha != reversal_date:
+                raise ValidationError("La fecha de reversión no coincide con la contrapartida contable.")
             payment.asiento_reverso_id = reversed_entry.pk
     obligation.importe_pagado = money(obligation.importe_pagado - payment.monto)
     _sync_obligation_state(obligation)
