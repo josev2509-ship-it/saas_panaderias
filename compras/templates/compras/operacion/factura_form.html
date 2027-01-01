@@ -1,0 +1,32 @@
+{% extends "compras/operacion/base.html" %}{% block titulo %}Registrar compra{% endblock %}{% block nombre %}Registrar factura de compra{% endblock %}
+{% block descripcion %}El proveedor y la moneda proceden de la orden recibida. Guardar no crea un pago.{% endblock %}
+{% block acciones %}<a href="{% url 'compras:p2p_recurso_lista' 'facturas' %}">← Facturas</a>{% endblock %}
+{% block cuerpo %}
+<section><h2>1. Orden recibida</h2>
+<form method="get" class="p8-filters"><label for="seleccion-orden">Proveedor y orden<select id="seleccion-orden" name="orden" required>{% for id, nombre in form.fields.orden.choices %}<option value="{{ id }}" {% if orden.pk == id.value %}selected{% endif %}>{{ nombre }}</option>{% endfor %}</select></label><button>Cargar recepción y líneas</button></form>
+{% if perms.compras.view_recepcioncompra %}<a href="{% url 'compras:p2p_recurso_lista' 'recepciones' %}">Consultar recepciones</a>{% endif %}</section>
+{% if not orden %}{{ form.orden.errors }}{% if not form.fields.orden.queryset %}<p>No hay órdenes recibidas disponibles. Compruebe el proveedor y la recepción antes de registrar la factura.</p>{% endif %}
+{% else %}
+<form method="post" class="p8-form" data-confirmar novalidate>{% csrf_token %}
+<input type="hidden" name="orden" value="{{ orden.pk }}">{{ form.orden.errors }}
+<section><h2>2. Documento · {{ orden.proveedor.razon_social }}</h2><p>{{ orden.numero }} · {{ orden.moneda.moneda.codigo }}</p>
+{{ form.non_field_errors }}<div class="p8-grid">
+{% include "compras/operacion/campo.html" with campo=form.recepcion %}
+{% include "compras/operacion/campo.html" with campo=form.numero %}
+{% include "compras/operacion/campo.html" with campo=form.ncf %}
+{% include "compras/operacion/campo.html" with campo=form.fecha %}
+{% include "compras/operacion/campo.html" with campo=form.vence_el %}
+{% include "compras/operacion/campo.html" with campo=form.tasa_cambio %}
+</div></section>
+<section><h2>3. Líneas recibidas</h2>{{ lineas.management_form }}{{ lineas.non_form_errors }}
+{% for row in lineas %}<fieldset data-compra-linea><legend>{{ row.descripcion }}</legend>{{ row.non_field_errors }}{{ row.detalle_orden_id }}{{ row.detalle_orden_id.errors }}
+<div class="p8-grid">{% include "compras/operacion/campo.html" with campo=row.cantidad %}{% include "compras/operacion/campo.html" with campo=row.precio %}
+<label class="p8-check">{{ row.DELETE }} Omitir línea</label></div></fieldset>{% empty %}<p>No quedan cantidades recibidas por facturar.</p>{% endfor %}
+</section>
+<section><h2>4. Importes en {{ orden.moneda.moneda.codigo }}</h2>
+{% include "compras/operacion/campo.html" with campo=form.impuesto %}
+<details {% if form.is_bound %}open{% endif %}><summary>Descuentos, retenciones, cargos y anticipos</summary><div class="p8-grid">
+{% for field in avanzados %}{% include "compras/operacion/campo.html" with campo=field %}{% endfor %}</div></details>
+<p>Total estimado · {{ orden.moneda.moneda.codigo }} <output data-total aria-live="polite">—</output></p><small>Estimación de referencia. El servicio de compras valida y calcula el documento al guardar.</small></section>
+{% if hay_lineas %}<button>Guardar factura sin pagar</button>{% endif %}
+</form>{% endif %}{% endblock %}

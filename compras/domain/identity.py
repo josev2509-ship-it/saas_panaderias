@@ -1,6 +1,3 @@
-import re
+from core.contact_identity import normalizar_identificacion
 
-
-def normalizar_identificacion(value):
-    """Normaliza sin inferir, completar o inventar información."""
-    return re.sub(r"[^A-Z0-9]", "", (value or "").strip().upper())
+__all__ = ["normalizar_identificacion"]

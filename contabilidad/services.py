@@ -61,11 +61,38 @@ def reabrir_periodo(*, context, periodo, motivo):
 
 
 @transaction.atomic
-def revertir_asiento(*, context, asiento, motivo):
+def revertir_asiento(*, context, asiento, motivo, remesa=None, cobro=None, devengo=None):
     asiento = AsientoContable.objects.select_for_update().get(pk=asiento.pk, empresa=context.empresa)
     previa = ReversionContable.objects.filter(asiento_origen=asiento).first()
     if previa:
         return previa.asiento_reversion
+    if asiento.origen_tipo=="ISR_DIFERIDO_RRHH":
+        raise ValidationError("La retención documentada requiere rectificación fiscal; no revierta solo el asiento.")
+    if asiento.origen_tipo == "CAPITAL_RRHH":
+        from nomina.models import CobroCapital
+        if (not isinstance(cobro, CobroCapital) or cobro.asiento_id != asiento.pk
+                or cobro.empresa_id != context.empresa.pk or str(cobro.pk) != str(asiento.origen_id)
+                or not context.usuario.has_perm("nomina.change_cobrocapital")):
+            raise ValidationError("Revierta el ingreso desde el auxiliar del préstamo.")
+    if asiento.origen_tipo in {"REMESA_NOMINA", "NOMINA_RECONOCIMIENTO"}:
+        # No deshacer solo una mitad ni liberar un devengo con cuotas ya transferidas.
+        from nomina.models import ObligacionPagoNomina, RemesaNomina
+        if asiento.origen_tipo == "REMESA_NOMINA":
+            if (not isinstance(remesa, RemesaNomina) or str(remesa.pk) != asiento.origen_id
+                    or remesa.asiento_id != asiento.pk or remesa.empresa_id != context.empresa.pk
+                    or not context.usuario.has_perm("nomina.revertir_remesa")):
+                raise ValidationError("Revierta la remesa desde la obligación de nómina, no solo el diario.")
+        else:  # La orden de compensación es específica de la corrida y del actor.
+            from nomina.models import ReversionDevengo
+            origen = ObligacionPagoNomina.objects.filter(
+                empresa=context.empresa, asiento_reconocimiento_id=asiento.pk,
+            ).first()
+            if origen and (not isinstance(devengo, ReversionDevengo) or origen.estado != "REVERSADA"
+                    or not origen.detalle_nomina_id or str(origen.pk) != str(asiento.origen_id)
+                    or devengo.nomina_id != origen.detalle_nomina.nomina_id
+                    or not ReversionDevengo.objects.filter(pk=devengo.pk, usuario=context.usuario,
+                        nomina_id=devengo.nomina_id, empresa=context.empresa).exists()):
+                raise ValidationError("Devengo aplicado a nómina. Revise pagos, remesas y cuotas en el origen.")
     if asiento.estado != "CONTABILIZADO" or asiento.periodo.estado != "ABIERTO":
         raise ValidationError("Solo se revierten asientos contabilizados en periodos abiertos.")
     lineas = [{"cuenta": x.cuenta, "debito": x.credito, "credito": x.debito, "descripcion": f"Reversión: {x.descripcion}", "dimensiones": x.dimensiones} for x in asiento.lineas.select_related("cuenta")]

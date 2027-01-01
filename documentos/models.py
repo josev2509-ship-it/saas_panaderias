@@ -55,6 +55,13 @@ class TipoDocumento(models.Model):
 
 
 class Documento(models.Model):
+    @classmethod
+    def sin_comprobantes_nomina(cls):
+        # El archivo original se consulta exclusivamente desde Nómina.
+        return cls.objects.exclude(
+            content_type__app_label="nomina", content_type__model__in=("pagonomina", "nomina", "regaliapascual"),
+        )
+
     class Estado(models.TextChoices):
         ACTIVO = "ACTIVO", "Activo"
         VENCIDO = "VENCIDO", "Vencido"
@@ -79,6 +86,13 @@ class Documento(models.Model):
     content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
     object_id = models.PositiveBigIntegerField()
     content_object = GenericForeignKey("content_type", "object_id")
+
+    @property
+    def es_laboral_archivado(self):
+        return ((self.content_type.app_label, self.content_type.model) == ("rrhh", "empleado")
+                and (hasattr(self, "emision_gh") or
+                     (self.tipo_documento_id and self.tipo_documento.codigo.upper().startswith("RRHH-"))))
+
     fecha_creacion = models.DateTimeField(auto_now_add=True)
     fecha_actualizacion = models.DateTimeField(auto_now=True)
 

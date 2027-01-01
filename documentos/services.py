@@ -142,6 +142,8 @@ def crear_documento_asociado(*, empresa, objeto, archivo, usuario=None, request=
 @transaction.atomic
 def reemplazar_documento(*, documento, archivo, usuario=None, request=None):
     anterior = Documento.objects.select_for_update().get(pk=documento.pk, empresa=documento.empresa)
+    if anterior.es_laboral_archivado:
+        raise ValidationError("El PDF emitido se conserva; prepare una nueva versión en Gestión Humana.")
     if anterior.estado in {Documento.Estado.ANULADO, Documento.Estado.REEMPLAZADO}:
         raise ValidationError("Este documento ya no puede reemplazarse.")
     nuevo = Documento(
@@ -173,6 +175,8 @@ def reemplazar_documento(*, documento, archivo, usuario=None, request=None):
 @transaction.atomic
 def anular_documento(*, documento, usuario=None, request=None):
     documento = Documento.objects.select_for_update().get(pk=documento.pk, empresa=documento.empresa)
+    if documento.es_laboral_archivado:
+        raise ValidationError("El documento histórico se conserva en su expediente.")
     if documento.estado == Documento.Estado.ANULADO:
         raise ValidationError("El documento ya está anulado.")
     anterior = documento.estado
@@ -188,3 +192,35 @@ def anular_documento(*, documento, usuario=None, request=None):
     registrar_operacion_documental_p2p(documento=documento,accion="ANULACION",usuario=usuario,request=request)
     _emitir_documento_crm(documento,"ANULACION",usuario)
     return documento
+
+
+def documentos_visibles(request, empresa):
+    """Las pantallas generales tampoco son un atajo a compras o expedientes privados."""
+    qs = Documento.sin_comprobantes_nomina().filter(empresa=empresa)
+    return _visibles_por_origen(request, empresa, qs)
+
+
+def _visibles_por_origen(request, empresa, qs):
+    from rrhh.emision_gh import documentos_de_personal
+    from django.db.models import Q
+    from compras import cartera
+    from compras.models import Proveedor
+
+    qs = documentos_de_personal(request, empresa, qs)
+    origenes = (
+        (Proveedor.objects.filter(empresa=empresa), "compras.view_proveedor"),
+        (cartera.facturas(empresa), cartera.VER_FACTURA),
+        (cartera.cuentas(empresa), cartera.VER_CXP),
+        (cartera.ordenes_pago(empresa), cartera.VER_ORDEN),
+    )
+    for origen, permiso in origenes:
+        ct = origen.model._meta
+        tipo = Q(content_type__app_label=ct.app_label, content_type__model=ct.model_name)
+        if not request.user.has_perms(("documentos.view_documento", permiso)):
+            qs = qs.exclude(tipo)
+            continue
+        acceso = Q(object_id__in=origen.order_by().values("pk"))
+        if not request.user.is_superuser:
+            acceso &= Q(confidencial=False) | Q(creado_por=request.user)
+        qs = qs.filter(~tipo | acceso)
+    return qs

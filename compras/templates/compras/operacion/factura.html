@@ -1,0 +1,23 @@
+{% extends "compras/operacion/base.html" %}{% load humanize %}{% block titulo %}Factura {{ factura.numero }}{% endblock %}
+{% block nombre %}Factura {{ factura.numero }}{% endblock %}
+{% block descripcion %}{{ factura.get_estado_display }} · {{ factura.proveedor.razon_social }} · {{ factura.moneda.moneda.codigo }}{% endblock %}
+{% block acciones %}<a href="{{ volver }}">← Facturas</a>
+{% if cuenta %}<a class="p8-primary" href="{% url 'core:enterprise_cxp_detail' cuenta.pk %}">Ver cuenta por pagar</a>
+{% elif factura.estado == 'REGISTRADA' or factura.estado == 'OBSERVADA' %}
+{% if perms.contabilidad.change_facturaproveedor and orden and recepcion %}<form action="{% url 'compras:p2p_accion' 'factura' factura.pk 'validar' %}" method="post">{% csrf_token %}<button>Validar y reconocer la CxP</button></form>{% endif %}
+{% endif %}{% endblock %}
+{% block cuerpo %}
+<section><h2>Documento del proveedor</h2><div class="p8-links">
+<span>NCF: {{ factura.ncf|default:"No registrado" }}</span><span>Emisión {{ factura.fecha|date:"d/m/Y" }}</span><span>Vence: {{ factura.vence_el|date:"d/m/Y"|default:"Sin vencimiento registrado" }}</span>
+{% if perms.compras.view_proveedor %}<a href="{% url 'compras:detalle' factura.proveedor_id %}">Proveedor</a>{% endif %}
+{% if orden and perms.compras.view_ordencompraenterprise %}<a href="{% url 'compras:p2p_recurso_detalle' 'ordenes' orden.pk %}">Orden {{ orden.numero }}</a>{% endif %}
+{% if recepcion and perms.compras.view_recepcioncompra %}<a href="{% url 'compras:p2p_recurso_detalle' 'recepciones' recepcion.pk %}">Recepción {{ recepcion.numero }}</a>{% endif %}</div>
+<div class="p8-scroll" tabindex="0"><table><thead><tr><th>Descripción</th><th>Cantidad</th><th>Precio</th><th>Descuento</th><th>Impuesto</th><th>Total línea</th></tr></thead>
+<tbody>{% for x in lineas %}<tr><td>{{ x.descripcion }}</td><td>{{ x.cantidad|floatformat:"-4" }}</td><td>{{ x.precio|floatformat:"-4" }}</td><td>{{ x.descuento|floatformat:2 }}</td><td>{{ x.impuesto|floatformat:2 }}</td><td>{{ x.total|floatformat:2 }}</td></tr>{% empty %}<tr><td colspan="6">Sin líneas disponibles.</td></tr>{% endfor %}</tbody></table></div>
+<dl class="p8-ledger"><dt>Subtotal</dt><dd>{{ factura.subtotal|floatformat:2|intcomma }}</dd><dt>Descuentos</dt><dd>− {{ factura.descuentos|floatformat:2 }}</dd>
+<dt>Impuesto</dt><dd>+ {{ factura.impuesto|floatformat:2 }}</dd><dt>Cargos</dt><dd>+ {{ factura.cargos|floatformat:2 }}</dd>
+<dt>Retenciones</dt><dd>− {{ factura.retenciones|floatformat:2 }}</dd><dt>Anticipos aplicados</dt><dd>− {{ factura.anticipos_aplicados|floatformat:2 }}</dd>
+<dt>Total del documento</dt><dd>{{ factura.moneda.moneda.codigo }} {{ factura.total|floatformat:2|intcomma }}</dd></dl>
+{% if factura.estado == 'REGISTRADA' %}<p>Guardada sin desembolso. La validación integra el documento con Contabilidad.</p>{% endif %}</section>
+{% if cuenta %}{% include "compras/operacion/resumen.html" %}{% endif %}
+{% include "compras/operacion/soportes.html" with tipo="factura del proveedor" %}{% endblock %}

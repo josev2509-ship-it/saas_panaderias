@@ -3,17 +3,18 @@
 {% load static %}
 
 {% block content %}
+{% include "inventario/_recorrido.html" %}
 
 <div class="app-page">
 
     <div class="topbar">
         <div>
             <h1>Kardex — {{ producto.nombre }}</h1>
-            <p>Historial completo de entradas, salidas y balance.</p>
+            <p>{{ producto.codigo }} · {{ producto.get_unidad_medida_display }} · Saldo de apertura: {{ apertura|default_if_none:"Sin registro de apertura" }} <br>Balance acumulado según movimientos (apertura histórica ausente: base del motor 0).</p>
         </div>
 
         <div class="form-actions">
-            <a href="{% url 'inventario:productos' %}" class="btn btn-light">Volver</a>
+            <a href="{% url 'inventario:producto_ficha' producto.pk %}" class="btn btn-light">Volver</a>
         </div>
     </div>
 
@@ -38,10 +39,10 @@
                     <tr>
                         <td>{{ fila.movimiento.fecha|date:"d/m/Y" }}</td>
                         <td>{{ fila.movimiento.get_tipo_display }}</td>
-                        <td>{{ fila.movimiento.referencia|default:"-" }}</td>
-                        <td>{{ fila.entrada|floatformat:2|intcomma }}</td>
-                        <td>{{ fila.salida|floatformat:2|intcomma }}</td>
-                        <td><strong>{{ fila.balance|floatformat:2|intcomma }}</strong></td>
+                        <td>{{ fila.movimiento.referencia|default:"-" }}{% if fila.movimiento.orden_produccion_id and perms.inventario.view_ordenproduccion and fila.movimiento.orden_produccion.empresa_id == empresa.pk %} <a href="{% url 'inventario:orden_detalle' fila.movimiento.orden_produccion_id %}">Orden {{ fila.movimiento.orden_produccion.numero }}</a>{% endif %}</td>
+                        <td>{{ fila.entrada|floatformat:"-4"|intcomma }}</td>
+                        <td>{{ fila.salida|floatformat:"-4"|intcomma }}</td>
+                        <td><strong>{{ fila.balance|floatformat:"-4"|intcomma }}</strong></td>
                         <td>{{ fila.movimiento.usuario|default:"-" }}</td>
                         <td>{{ fila.movimiento.observacion|default:"-" }}</td>
                     </tr>
@@ -57,4 +58,5 @@
 
 </div>
 
+{% include "inventario/_paginas.html" with pagina=pagina %}
 {% endblock %}

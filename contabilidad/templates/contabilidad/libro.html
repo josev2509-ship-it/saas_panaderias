@@ -1,0 +1,31 @@
+{% extends 'contabilidad/_periodo.html' %}
+{% block informe %}
+{% if not base %}<p role="alert">Falta configurar la moneda base para esta empresa.</p>
+{% elif pagina %}
+{% if tipo == 'mayor' %}
+<p>Saldo deudor positivo, acreedor negativo. Moneda base {{ base.moneda.codigo }}, según la tasa registrada.</p>
+<div class="bk-summary"><div>Saldo inicial<strong>{{ inicio|floatformat:2 }}</strong></div><div>Saldo final<strong>{{ final|floatformat:2 }}</strong></div><div>Movimientos<strong>{{ pagina.paginator.count }}</strong></div></div>
+{% elif tipo == 'balanza' %}<p>Débitos y créditos por cuenta y moneda de origen.</p>
+{% else %}<p>Importes originales y equivalentes en {{ base.moneda.codigo }}. Abra el número para consultar las líneas y el origen.</p>{% endif %}
+<div class="bk-table" tabindex="0" role="region" aria-label="{{ titulo }}"><table>
+<thead><tr>{% if tipo != 'balanza' %}<th>Fecha</th><th>Asiento</th>{% endif %}
+<th>{% if tipo == 'diario' %}Concepto y origen{% else %}Cuenta{% endif %}</th>
+<th>Moneda</th><th>Débito</th><th>Crédito</th>
+{% if tipo != 'balanza' %}<th>Tasa</th><th>Débito base</th><th>Crédito base</th>{% endif %}
+{% if tipo == 'mayor' %}<th>Saldo base</th>{% endif %}</tr></thead>
+<tbody>
+{% for r in pagina %}<tr>
+{% if tipo == "diario" %}
+<td>{{ r.fecha }}</td><td>{% if perms.contabilidad.view_lineaasientocontable %}<a href="{% url 'contabilidad:asiento_detalle' r.id %}{{ filtros }}">{{ r.numero }}</a>{% else %}{{ r.numero }}{% endif %}</td>
+<td>{{ r.concepto }}<small>{{ r.origen_tipo }} · {{ r.origen_id }}</small></td>
+{% elif tipo == "mayor" %}
+<td>{{ r.fecha }}</td><td><a href="{% url 'contabilidad:asiento_detalle' r.asiento_id %}{{ filtros }}">{{ r.asiento }}</a></td>
+<td>{{ r.cuenta }} · {{ r.nombre }}</td>
+{% else %}<td>{{ r.cuenta__codigo }} · {{ r.cuenta__nombre }}<small>{{ r.cuenta__tipo }}</small></td>{% endif %}
+<td>{{ r.divisa }}</td><td>{{ r.debito|floatformat:2 }}</td><td>{{ r.credito|floatformat:2 }}</td>
+{% if tipo != 'balanza' %}<td>{{ r.tasa_cambio|floatformat:"-6" }}</td><td>{{ r.debito_base|floatformat:2 }}</td><td>{{ r.credito_base|floatformat:2 }}</td>{% endif %}
+{% if tipo == "mayor" %}<td>{{ r.saldo_base|floatformat:2 }}</td>{% endif %}</tr>
+{% empty %}<tr><td colspan="10">Sin movimientos contabilizados para esta selección.</td></tr>{% endfor %}</tbody>
+</table></div>
+<nav class="bk-links">{% if pagina.has_previous %}<a href="{% querystring page=pagina.previous_page_number %}">Anterior</a>{% endif %}Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}{% if pagina.has_next %}<a href="{% querystring page=pagina.next_page_number %}">Siguiente</a>{% endif %}</nav>
+{% endif %}{% endblock %}

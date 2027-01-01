@@ -37,8 +37,26 @@ FORMS={"oferta":OfertaForm,"comparativo":ComparativoForm,"adjudicacion":Adjudica
 @login_required
 @modulo_requerido("modulo_compras")
 def wizard(request,tipo):
+    if not _empresa(request):
+        raise PermissionDenied
+    if tipo == "factura":
+        from .operaciones_08a import registrar_factura
+        return registrar_factura(request)
+    if tipo == "pago":
+        _perm(request, "contabilidad.view_ordenpago")
+        _perm(request, "contabilidad.change_ordenpago")
+    if tipo == "solicitud-pago":
+        _perm(request, "contabilidad.add_solicitudpago")
     if tipo not in FORMS:raise PermissionDenied
     form=FORMS[tipo](request.POST or None,empresa=_empresa(request))
+    if tipo == "pago":
+        from .operaciones_08a import preparar_pago_orden
+        preparar_pago_orden(form, request)
+        if request.method != "POST":
+            return render(request, "compras/operacion/panel.html", {"form":form,"empresa":_empresa(request)})
+    if tipo == "solicitud-pago":
+        from .operaciones_08a import pendientes
+        form.fields["cuenta"].queryset = pendientes(_empresa(request))
     if request.method=="POST" and form.is_valid():
         try:
             c=form.cleaned_data;ctx=_context(request)
@@ -47,13 +65,16 @@ def wizard(request,tipo):
             elif tipo=="adjudicacion":_perm(request,"add_adjudicacioncompra");obj=crear_adjudicacion(context=ctx,comparativo_id=c["comparativo"].pk,tipo=c["tipo"],selecciones=c["selecciones"],justificacion=c["justificacion"])
             elif tipo=="orden":_perm(request,"add_ordencompraenterprise");obj=crear_orden_desde_adjudicacion(context=ctx,adjudicacion_id=c["adjudicacion"].pk,proveedor_id=getattr(c.get("proveedor"),"pk",None))
             elif tipo=="recepcion":_perm(request,"add_recepcioncompra");obj=crear_recepcion(context=ctx,orden_id=c["orden"].pk,datos=c)
-            elif tipo=="factura":_perm(request,"contabilidad.add_facturaproveedor");obj=crear_factura_proveedor(context=ctx,orden_id=c["orden"].pk,recepcion_id=c["recepcion"].pk,datos=c,lineas=c["lineas"])
             elif tipo=="solicitud-pago":_perm(request,"contabilidad.view_cuentaporpagarenterprise");obj=crear_solicitud_pago(context=ctx,cuenta_id=c["cuenta"].pk,monto=c["monto"])
-            elif tipo=="pago":_perm(request,"contabilidad.view_ordenpago");obj=pagar_orden(context=ctx,orden_id=c["orden"].pk,cuenta_bancaria=c.get("cuenta_bancaria"),caja=c.get("caja"),monto=c["monto"],referencia=c["referencia"],metodo=c["metodo"],retencion=c["retencion"])
+            elif tipo=="pago":
+                from .operaciones_08a import aplicar_orden_existente
+                return aplicar_orden_existente(request, form, ctx)
             else:
                 _perm(request,"contabilidad.view_facturaproveedor");obj=crear_nota_credito(context=ctx,factura_id=c["factura"].pk,numero=c["numero"],monto=c["monto"],motivo=c["motivo"],impuesto=c["impuesto"],retencion=c["retencion"]) if c["tipo"]=="CREDITO" else crear_nota_debito(context=ctx,factura_id=c["factura"].pk,numero=c["numero"],monto=c["monto"],motivo=c["motivo"],impuesto=c["impuesto"])
             messages.success(request,"Operación P2P completada.");return redirect("compras:p2p_dashboard")
         except Exception as exc:form.add_error(None,exc)
+    if tipo == "pago":
+        return render(request, "compras/operacion/panel.html", {"form":form,"empresa":_empresa(request)})
     return render(request,"compras/p2p/wizard.html",{"form":form,"tipo":tipo,"pasos":{"oferta":["RFQ y proveedor","Condiciones","Líneas","Revisión y envío"],"recepcion":["Orden","Cantidades","Lotes/series","Inspección","InventoryEngine"],"factura":["Orden y recepción","Factura","Validación","CxP"],"pago":["Orden","Medio","Aplicación","Tesorería y asiento"]}.get(tipo,["Datos","Validación","Confirmación"])})
 
 @login_required
@@ -68,6 +89,8 @@ def linea_oferta(request,pk):
 @require_POST
 @modulo_requerido("modulo_compras")
 def accion(request,recurso,pk,accion):
+    if not _empresa(request):
+        raise PermissionDenied
     ctx=_context(request)
     if recurso=="oferta":
         _perm(request,"change_ofertaproveedor");mapping={"enviar":"ENVIADA","retirar":"RETIRADA","evaluar":"EVALUADA","descalificar":"DESCALIFICADA"};transicionar_oferta(context=ctx,oferta_id=pk,nuevo=mapping[accion],motivo=request.POST.get("motivo",""))
@@ -77,9 +100,13 @@ def accion(request,recurso,pk,accion):
     elif recurso=="orden":
         _perm(request,"change_ordencompraenterprise");mapping={"aprobar":"APROBADA","enviar":"ENVIADA","aceptar":"ACEPTADA","cancelar":"CANCELADA"};transicionar_orden(context=ctx,orden_id=pk,nuevo=mapping[accion],comentario=request.POST.get("motivo",""))
     elif recurso=="recepcion":_perm(request,"cerrar_recepcion");cerrar_recepcion(context=ctx,recepcion_id=pk)
-    elif recurso=="factura":_perm(request,"contabilidad.change_facturaproveedor");validar_e_integrar_factura(context=ctx,factura_id=pk)
-    elif recurso=="solicitud-pago":_perm(request,"contabilidad.view_ordenpago");aprobar_solicitud_y_orden(context=ctx,solicitud_id=pk)
-    elif recurso=="pago" and accion=="revertir":_perm(request,"contabilidad.view_ordenpago");revertir_pago(context=ctx,orden_id=pk,motivo=request.POST.get("motivo",""))
+    elif recurso == "factura":
+        from .operaciones_08a import validar_factura
+        return validar_factura(request, pk, accion)
+    elif recurso=="solicitud-pago":_perm(request,"contabilidad.change_solicitudpago");_perm(request,"contabilidad.add_ordenpago");aprobar_solicitud_y_orden(context=ctx,solicitud_id=pk)
+    elif recurso == "pago" and accion == "revertir":
+        from .operaciones_08a import revertir
+        return revertir(request, pk)
     else:raise PermissionDenied
     messages.success(request,"Acción completada.");return redirect("compras:p2p_dashboard")
 
@@ -93,10 +120,11 @@ def exportar(request):
 
 @login_required
 @modulo_requerido("modulo_compras")
+@require_POST
 def wizard_enterprise_iniciar(request,tipo):
     _perm(request,"operar_wizard_p2p");mapping={"compra":"COMPRA","recepcion":"RECEPCION","factura-pago":"FACTURA_PAGO"}
     if tipo not in mapping:raise PermissionDenied
-    clave=request.POST.get("clave") or request.GET.get("clave") or f"web:{request.user.pk}:{tipo}:{timezone.localdate()}"
+    clave=request.POST.get("clave") or f"web:{request.user.pk}:{tipo}:{timezone.localdate()}"
     sesion=iniciar(context=_context(request),tipo=mapping[tipo],clave_idempotencia=clave);return redirect("compras:p2p_wizard_enterprise",sesion.pk)
 
 @login_required

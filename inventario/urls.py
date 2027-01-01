@@ -50,6 +50,7 @@ urlpatterns = [
     # =====================================================
     # PRODUCTOS / INVENTARIO
     # =====================================================
+    path("productos/<int:pk>/", views.producto_ficha, name="producto_ficha"),
     path("productos/", views.productos_inventario, name="productos"),
     path("producto/nuevo/", views.crear_producto_inventario, name="crear_producto_inventario"),
     path("producto/<int:producto_id>/editar/", views.editar_producto_inventario, name="editar_producto_inventario"),

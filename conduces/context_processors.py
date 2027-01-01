@@ -1,15 +1,15 @@
 """Contexto global del Enterprise Shell."""
 
-from .services import obtener_empresa_usuario
-from .tenant_context import es_admin_empresa
+from .tenant_context import empresa_y_admin_para_plantilla
 
 
 def empresa_activa(request):
     """Mantiene tenant y módulos del sidebar en todas las vistas autenticadas."""
-    empresa = obtener_empresa_usuario(request)
+    contexto = vars(request).pop("_contexto_portada", None)
+    empresa, admin = contexto if contexto is not None else empresa_y_admin_para_plantilla(request)
     return {
         "empresa": empresa,
-        "es_admin_empresa": es_admin_empresa(request.user, empresa),
+        "es_admin_empresa": admin,
     }
 
 # ============================================================

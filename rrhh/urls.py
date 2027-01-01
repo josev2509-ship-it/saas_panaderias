@@ -4,6 +4,7 @@ app_name="rrhh"
 urlpatterns=[
  path("",views.dashboard,name="dashboard"),
  path("configuracion/",views.configuracion,name="configuracion"),
+ path("configuracion/firma-documental/",views.configurar_firma_gh,name="configurar_firma_gh"),
  path("puestos-y-funciones/",views.puestos_funciones,name="puestos_funciones"),
  path("puestos/",views.puestos,name="puestos"),path("puestos/nuevo/",views.puesto_crear,name="puesto_crear"),path("puestos/<int:pk>/editar/",views.puesto_editar,name="puesto_editar"),path("puestos/<int:pk>/estado/",views.puesto_estado,name="puesto_estado"),
  path("funciones/",views.funciones,name="funciones"),path("funciones/nueva/",views.funcion_crear,name="funcion_crear"),path("funciones/<int:pk>/editar/",views.funcion_editar,name="funcion_editar"),path("funciones/<int:pk>/estado/",views.funcion_estado,name="funcion_estado"),

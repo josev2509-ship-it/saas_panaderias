@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% load static %}{% block title %}{% block titulo %}Compras{% endblock %} · SASTRE ERP{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{% static 'compras/cartera.css' %}">
+<div class="p8" data-cartera>
+  <nav aria-label="Compras y finanzas" class="p8-nav">
+    <a href="{% url 'inicio' %}">Inicio</a>
+    {% if empresa.modulo_compras %}
+    <a href="{% url 'compras:p2p_dashboard' %}">Compras</a>
+    {% if perms.compras.view_proveedor %}<a href="{% url 'compras:lista' %}">Proveedores</a>{% endif %}
+    {% if perms.contabilidad.view_facturaproveedor %}<a href="{% url 'compras:p2p_recurso_lista' 'facturas' %}">Facturas</a>{% endif %}
+    {% endif %}
+    {% if perms.contabilidad.view_cuentaporpagarenterprise %}<a href="{% url 'core:enterprise_cxp' %}">Cuentas por pagar</a>{% endif %}
+    {% if empresa.modulo_compras and perms.contabilidad.view_ordenpago %}<a href="{% url 'compras:p2p_recurso_lista' 'pagos' %}">Pagos</a>{% endif %}
+    {% if empresa.modulo_compras and perms.contabilidad.view_compensacionp2p %}<a href="{% url 'compras:umpi_lista' %}">Aplicaciones de facturas de proveedores</a>{% endif %}
+  </nav>
+  <header class="p8-heading"><div><small>{{ empresa.nombre }} · {% block area %}Compras{% endblock %}</small>
+    <h1>{% block nombre %}{% endblock %}</h1><p>{% block descripcion %}{% endblock %}</p></div>
+    <div class="p8-actions">{% block acciones %}{% endblock %}</div>
+  </header>
+  {% block cuerpo %}{% endblock %}
+</div>
+<script src="{% static 'compras/cartera.js' %}" defer></script>
+{% endblock %}

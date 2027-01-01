@@ -1,0 +1,6 @@
+<div>
+  <label for="{{ campo.id_for_label }}">{{ campo.label }}{% if campo.field.required %}<span class="ds-required" aria-hidden="true"> *</span>{% endif %}</label>
+  {{ campo }}
+  {% if nota %}<small>{{ nota }}</small>{% endif %}
+  {{ campo.errors }}
+</div>

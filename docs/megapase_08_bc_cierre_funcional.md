@@ -1,0 +1,53 @@
+# Cierre funcional local · 08-BC
+
+**GO funcional local condicionado al alcance 08-BC, no decisión de integración ni de publicación.** Rama codex/cierre-funcional-08bc, desde e200e97b6bda16603c26755d12056c4c68eb8d79. La punta de cierre es el commit que agrega este informe (git rev-list -1 codex/cierre-funcional-08bc -- docs/megapase_08_bc_cierre_funcional.md). La rama de procedencia queda intacta. El SHA de código y el de cierre se distinguen deliberadamente.
+
+## Comprobación de capacidades
+
+|Necesidad y punto de partida|Intervención y control|Verificación sobre datos sintéticos / captura|
+|---|---|---|
+|El proveedor de Compras ya es canónico. La cesión guardaba texto sin catálogo.|EntidadFactoring empresarial, FK opcional a Proveedor y FK protegida desde CesionFactoring. Listado, alta, edición y activación; permiso de gestionar en servidor, empresa/actividad en edición y en el servicio de solicitud, relación adicional de proveedor sólo con acceso. Nombre y condiciones pactados no se reconstruyen del maestro. No se deduce ningún vínculo.|test_catalogo_factor_privado_y_contrato_inmutable, test_historico_sin_entidad_no_se_enlaza_por_nombre; factores, catalogo, cesion. Anticipos del Norte, Capital Insular, proveedor independiente y doble rol.|
+|Las aplicaciones no son una nueva cesión.|AplicacionUMPI sigue en Compras y mantiene sus rutas y permisos internos. Texto genérico, solo la identidad explícita designa al factor. Un depósito no es cobro; propuesta y reserva no pagan. Compensación con cesión activa bloqueada incluso con proveedor común: sin política de terceros. No se transfiere una referencia histórica a un maestro por nombre.|aplicaciones, aplicacion, propuesta, cxc, cesion. Sin cesión: 10 000 y 8 000 menos 7 000 y 5 000: 3 000 y 3 000; 100 000 menos 12 000: 88 000. Reintento no duplica. Otra CxC de 72 000 y 60 % conserva 72 000, anticipo de 43 200 no recibido. Servicios de aplicación/reverso y cierre bajo concurrencia.|
+|Menú compartido y portada, sin un segundo panel.|Disparador persistente; panel inicialmente cerrado, grupos desplegables que no navegan, selección real y activa cierran. Escape y botón devuelven foco; overlay, tabulación contenida sólo en móvil y limpieza al cambiar ancho. Sin autorización por JS. Ventas y Finanzas no muestran el enlace CxC heredado al actor que carece del permiso del endpoint.|menu/inicio → diario, pruebas de roles, escritorio 1440, 820 y 390 px; CRMEnterpriseTest.test_dashboard_query_budget sigue con techo 20.|
+|Catálogo → ficha → receta → orden → ejecución/consulta → origen.|Pestañas y búsqueda paginada, unidad y alcance global reales, versiones, necesidades, acciones por estado, movimientos y kardex cronológico con el signo del motor. El enlace a comprobante usa el origen existente. La baja es POST, no navegación. No se añade valoración, almacén ni servicio para inferir mermas.|productos, materias, ficha, kardex, movimientos, produccion, recetas, receta, ordenes, orden. Harina: apertura 20, consumo 2, saldo 18 kg; pan 0 unidades. test_recorrido_consulta_ficha_receta_orden_sin_operar y test_kardex_de_lectura_y_apertura_real. La orden visual está en borrador: ejecución e idempotencia se acreditan con pruebas, no con una captura.|
+|El portal contable no enlazaba libros dedicados.|Dashboard e informes → Diario, detalle, Mayor y balanza; estados por moneda; CSV con mismos filtros, permiso de líneas y tratamiento de fórmulas. reportes.diario/mayor/saldos filtran contabilizados y empresa. Cuenta por PK y plan además del código. Ningún ID heredado se interpreta como actual. Enlace desde asiento sólo para FACTURA_VENTA resuelta y autorizada. Auxiliares históricos sin origen no inventan un enlace.|diario, asiento, mayor, balanza, estado_resultados, balance_general. Inicial 100, débito 100 local y 100 USD a 60.25 → 6 225 base. En moneda local sola 200. test_libros_desde_portal_y_csv_aislado y test_libros_muestran_efectos_canonicos_de_reversion (otra empresa, URL, filtros, reverso y exportación).|
+
+Sin reimportar la recuperación de 08-A.1 ni modificar las reglas de liquidación, cierre, cálculo de nómina, calendario o motor de stock. La consulta no modifica los documentos. El catálogo no asigna automáticamente factores a registros antiguos: inventariar por empresa las cesiones con entidad_factor_id IS NULL y razón/contrato, seleccionar manualmente el rol y validar vigencia y soportes. No hay enlace por RNC, nombre o PK. Se preservan PK, snapshots, acuerdos e histórico.
+
+## Revisión y límites
+
+Código validado dfec5e75e5b1f0065b97c660ced5c45fef575dcd. Base sin desvío, ascendiente por línea directa. Commits locales por responsabilidad:
+
+- 5c3a901 feat(finanzas): seleccionar entidades de factoring por empresa y separar aplicaciones de proveedores
+- 0660299 fix(factoring): validar acceso directo y cesiones fuera de empresa
+- e746923 fix(navegacion): cerrar el panel al elegir destino y mantener foco y contexto
+- cfb523c test(inventario): distinguir extraccion OCR valida de totales incompatibles
+- 27c2566 feat(inventario): conectar catalogo, recetas, ordenes y kardex sin efectos al navegar
+- 3a23d81 feat(contabilidad): conectar diario, mayor, estados e informes con libros autorizados
+- dfec5e7 fix(menu): ocultar el auxiliar CxC sin su permiso de consulta
+
+PostgreSQL 17.12, 127.0.0.1:54720, proveedor postgresql, bases separadas por trabajo, rol local sintético. Venv del proyecto; variables limpias, destinos asegurados por nombre/puerto y proveedor antes de Django. Instalación vacía en regresión (170 operaciones de migración OK); actualización en anterior (169 en base + comercial.0022_entidad_factoring). Antes/después: una cesión con factura, cuenta, contrato y condiciones; igualdad de la fila JSON salvo la nueva FK nula, ningún factor precargado. Grafo y rutas anteriores en docs/pase_08_a_1_continuidad_financiera.md. No se reaplicó ese parche.
+
+Ejecución por aplicaciones, con python -B manage.py test ETIQUETAS --keepdb --noinput -v 2, bases distintas con migraciones reales. Cada fila termina en OK, sin omitidos. Se conserva el resultado cuando sólo cambiaron módulos independientes. Tras el ajuste final en dos enlaces condicionados de la base compartida se amplió con portal08 y bolsa08. No representan pruebas únicas adicionales.
+
+|Registro|Base y aplicaciones|Aprobadas / ejecutadas|
+|---|---|---:|
+|c89|integral ·  comercial compras|565/565|
+|i89|focal ·  inventario|221/221|
+|cierre89|contable ·  contabilidad tesoreria core|219/219|
+|nFinal89|extras ·  nomina rrhh documentos conduces|329/329|
+|otros89|regresion ·  auditoria catalogos design_system panaderia_saas workflow|45/45|
+
+Son 1 379 identificadores distintos (0 fallidas, 0 errores, 0 omitidas en estos cinco grupos). No es una certificación de toda funcionalidad histórica. 49 dentro del conjunto corresponden a clases PostgreSQL/concurrencia: aplicaciones 3, cartera 2, cierre 7, financiero 8, notas 3, nómina 5+6, core 15. Incluyen hilos, reintentos y rollback; no todos son carreras simultáneas. Portal 373/373 (conduces, core, contabilidad, tesoreria), Inventario + pruebas CRM 241/241. El límite de consultas sigue siendo 20, sin adoptar como objetivo exacto la medición previa de 15. No se suman repeticiones ni los resultados de 08-A.2. Check, makemigrations --check --dry-run, migrate --check y diff --check OK.
+
+Incidencias intermedias y repetición: corregida validación de proveedor no delegable; 61/61 focales financieras. Permiso de líneas antes de buscar la PK; 42/42 de libros y rastreo. La extracción OCR y catálogo también fallaron en la base (35/37). Se mantuvo el tope de catálogo, se evitó releer contexto durante el render y se separó la tabla OCR de 210 lb con total incompatible del ejemplo de seis columnas válidas sin tocar el parser. Se respetan denegaciones GET 404/405 con prueba específica; el crawler de destinos sólo incluye enlaces locales. El primer lote combinado de Nómina/Conduces encontró cuatro fallos: doble lectura del panel, dos contratos de menú y catálogo ADP ausente tras vaciarse una BD de ensayos. Se reutiliza el mismo botón y la misma resolución en el render del panel; la migración real 0034 sí instala la fecha en una BD limpia. Repetición completa sobre esquema inicializado: 329 OK. Sin cambiar permisos, tope de consultas ni calendario.
+
+### Evidencia navegable (no versionada)
+
+Paquete local en .codex_tmp/cierre89/evidencia/cierre8/index.html, indice_sintetico.json y PNG; manifiesto asociado al árbol de código. Respuestas del cliente de Django, activos del árbol y Chromium local sin red externa. 32 rutas autenticadas en 1440 y 390 px, más dos paneles abiertos: 66 capturas. Verificación adicional del menú a 820. Los CTA en recetas/orden no salen del encabezado; filtros móviles dejan visible el encabezado y los formularios de proveedor se apilan. Sin scroll horizontal de la página ni controles fuera de ancho; tablas con desplazamiento local y comprobación de borde derecho. Se contrastaron la compensación 12 000, saldo 88 000, la cesión distinta, el grano y el mayor. No se afirma que los listados vacíos demuestren emisión o pago.
+
+Navegación de lectura con lista permitida: 47 GET del menú 200, 74 destinos sólo resueltos, 4 exclusiones, sin enlaces rotos detectados; 13 tablas/26 filas de control con huellas intactas. Previamente un 403 en el auxiliar CxC para el perfil de consulta motivó filtrar ambos enlaces por el permiso real. No se hicieron envíos desde el navegador. Las 32 páginas son 30 destinos más la lista y ficha de documentos. Los recorridos de negocio son de tests aislados, incluidas denegaciones. Las capturas son sintéticas y se mantienen fuera del índice de código; no contienen documentos reales.
+
+**Límite específico para 09.** En el cierre individual del soporte de Documentos se recuperaron los bytes. Una sonda adicional de integración NC/ND, que no forma parte del GO funcional de este bloque, detectó que en la base se recuperó la estructura pero no toda la lectura del archivo histórico. El artefacto de la prueba era una NC B04 sintética y la transacción falló antes de conservarla. No atribuir a 08-BC un original archivado ni un GO de integración. Comprobar expresamente el servicio y la barrera de medios en 09. No asignar factores históricos o roles reales, no liberar el tratamiento de terceros ni simular el emisor electrónico.
+
+Estado: 17 entradas no rastreadas de origen preservadas, sin incorporarlas. Sin cambios en ramas externas, publicación, accesos operativos, sistemas reales, impresión fiscal o envío. El único paso siguiente aquí autorizado es la validación integral local sobre el SHA de cierre de esta rama.

@@ -1,0 +1,5 @@
+{% extends 'contabilidad/_periodo.html' %}{% block informe %}
+{% if tipo == 'balance_general' %}<p>Acumulado al corte sin fecha inicial. Si indica inicio se presenta solo la variación del período.</p>{% else %}<p>Ingresos, costos y gastos del intervalo elegido. No equivale a cobros menos pagos.</p>{% endif %}
+{% for codigo, valores in estados %}
+<h2>{{ codigo }}</h2><div class="bk-summary">{% for clave, valor in valores.items %}<div>{% if tipo == 'balance_general' and clave == 'patrimonio' %}Patrimonio en cuentas{% elif clave == 'resultado' and tipo == 'balance_general' %}Resultado sin cerrar{% elif clave == 'patrimonio_total' %}Patrimonio con resultado{% elif clave == 'diferencia' %}Diferencia de control{% else %}{{ clave|capfirst }}{% endif %}<strong>{{ valor|floatformat:2 }}</strong></div>{% endfor %}</div>
+{% empty %}<p>Sin movimientos contabilizados para el período o sin moneda configurada.</p>{% endfor %}{% endblock %}

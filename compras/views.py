@@ -10,6 +10,7 @@ from django.db.models import Count, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 from workflow.domain.exceptions import WorkflowError
 from compras.models import DetalleRFQ,ExpedienteCompra,ProcesoRFQ
 from compras.application.expedientes_rfq import *
@@ -21,6 +22,9 @@ from auditoria.services import registrar_evento
 from conduces.decorators import modulo_requerido
 from conduces.services import obtener_empresa_usuario
 from core.application.operation_context import OperationContext
+from core.contact_identity import responder_consulta_identificacion
+from . import consultas_08a as bandeja
+from .application.proveedores import actualizar_proveedor
 from documentos.services import obtener_documentos
 from .application.proveedores import (
     activar_proveedor, bloquear_proveedor, crear_contacto_proveedor,
@@ -51,26 +55,54 @@ def _context(request): return OperationContext(empresa=_empresa(request),usuario
 
 
 @login_required
-@modulo_requerido("modulo_compras","compras.view_proveedor")
+@modulo_requerido("modulo_compras")
 def dashboard(request):
-    qs=Proveedor.objects.filter(empresa=_empresa(request))
-    resumen={x:qs.filter(estado=x).count() for x in Proveedor.Estado.values}
-    return render(request,"compras/dashboard.html",{
-        "resumen":resumen,"total":qs.count(),"criticos":qs.filter(es_proveedor_critico=True).count(),
-        "sin_contacto":qs.exclude(contactos__principal=True,contactos__activo=True).count(),
-        "sin_fiscal":qs.exclude(direcciones__tipo="FISCAL",direcciones__activa=True).count(),
-        "revision_pendiente":qs.filter(Q(proxima_revision_documental__lte=timezone.localdate())|Q(documentacion_completa=False)).distinct().count(),
-        "por_categoria":qs.values("categoria__nombre").annotate(total=Count("id")).order_by("-total"),
-        "por_riesgo":qs.values("nivel_riesgo").annotate(total=Count("id")).order_by("nivel_riesgo"),
-    })
+    return bandeja.dashboard(request)
 
 
 @login_required
 @modulo_requerido("modulo_compras","compras.view_proveedor")
 def lista(request):
     filtros={k:request.GET.get(k,"").strip() for k in ("q","estado","categoria","nivel_riesgo","moneda_habitual","condicion_pago","documentacion_completa","es_proveedor_critico","es_preferido")}
-    pagina=Paginator(proveedores_empresa(empresa=_empresa(request),filtros=filtros),25).get_page(request.GET.get("page"))
-    return render(request,"compras/lista.html",{"proveedores":pagina,"filtros":filtros,"estados":Proveedor.Estado.choices,"riesgos":Proveedor.Riesgo.choices})
+    if not _empresa(request):
+        raise PermissionDenied
+    for key in ("categoria", "moneda_habitual", "condicion_pago"):
+        if filtros[key] and not (filtros[key].isascii() and filtros[key].isdigit() and len(filtros[key]) <= 16):
+            filtros[key] = "0"
+    query = proveedores_empresa(empresa=_empresa(request), filtros=filtros)
+    pagina = Paginator(query.order_by("razon_social", "pk"), 25).get_page(request.GET.get("page"))
+    from catalogos.models import CondicionPago, MonedaEmpresa
+    from .models import CategoriaProveedor
+    from django.db.models import Sum
+    e = _empresa(request)
+    view_debt = request.user.has_perm(bandeja.lectura.VER_CXP)
+    if view_debt:
+        rows = list(pagina.object_list)
+        amounts = bandeja.lectura.cuentas(e).filter(proveedor_id__in=[x.pk for x in rows]).order_by().values(
+            "proveedor_id", "moneda__moneda__codigo").annotate(importe=Sum("saldo")).order_by("moneda__moneda__codigo")
+        by_supplier = {}
+        for item in amounts:
+            by_supplier.setdefault(item["proveedor_id"], []).append(item)
+        for row in rows:
+            row.saldos = by_supplier.get(row.pk, ())
+        pagina.object_list = rows
+    options = []
+    for name, title, source in (
+        ("categoria", "Categoría", CategoriaProveedor.objects.filter(empresa=e)),
+        ("condicion_pago", "Condición", CondicionPago.objects.filter(empresa=e)),
+        ("moneda_habitual", "Moneda habitual", MonedaEmpresa.objects.filter(empresa=e).select_related("moneda")),
+    ):
+        options.append((name, title, [(x.pk, x.moneda.codigo if name=="moneda_habitual" else x.nombre)
+                                     for x in source], filtros[name]))
+    for name, title in (("es_proveedor_critico", "Crítico"), ("es_preferido", "Preferido"),
+                        ("documentacion_completa", "Documentación completa")):
+        options.append((name, title, [("1", "Sí"), ("0", "No")], filtros[name]))
+    return render(request, "compras/index_08a.html", {
+        "empresa": e, "proveedores": pagina, "filtros": filtros, "estados": Proveedor.Estado.choices,
+        "riesgos": Proveedor.Riesgo.choices, "hay_datos": Proveedor.objects.filter(empresa=e).exists(),
+        "ver_cxp": view_debt, "opciones": options, "consulta": bandeja.lectura.query(request, filtros),
+        "consulta_pagina": bandeja.lectura.query(request, filtros, page=True),
+    })
 
 
 @login_required
@@ -82,23 +114,51 @@ def editar(request,pk=None):
     form=ProveedorForm(request.POST or None,instance=obj,empresa=empresa)
     if request.method=="POST" and form.is_valid():
         try:
-            saved=(__import__("compras.application.proveedores",fromlist=["actualizar_proveedor"]).actualizar_proveedor(
+            saved=(actualizar_proveedor(
                 context=_context(request),proveedor_id=obj.pk,datos=form.cleaned_data) if obj else crear_proveedor(context=_context(request),datos=form.cleaned_data))
             messages.success(request,"Proveedor guardado correctamente.")
             return redirect("compras:detalle",pk=saved.pk)
         except ValidationError as exc: form.add_error(None,exc)
-    return render(request,"compras/form.html",{"form":form,"objeto":obj})
+    basic_names=set(ProveedorForm.BASIC_FIELDS)
+    advanced_names=[name for name in form.fields if name not in basic_names]
+    advanced_has_errors=any(form[name].errors for name in advanced_names) or bool(
+        form.non_field_errors()
+        and request.method=="POST"
+        and any(name in request.POST for name in advanced_names)
+    )
+    return render(request,"compras/form.html",{
+        "form":form,"objeto":obj,"empresa":empresa,
+        "basic_fields":[form[name] for name in ProveedorForm.BASIC_FIELDS if name in form.fields],
+        "advanced_fields":[form[name] for name in advanced_names],
+        "advanced_has_errors":advanced_has_errors,
+    })
+
+
+@login_required
+@modulo_requerido("modulo_compras")
+@require_POST
+def consultar_identificacion(request):
+    if not (request.user.has_perm("compras.add_proveedor") or request.user.has_perm("compras.change_proveedor")):
+        raise PermissionDenied
+    empresa=_empresa(request)
+    return responder_consulta_identificacion(request,empresa=empresa)
 
 
 @login_required
 @modulo_requerido("modulo_compras","compras.view_proveedor")
 def detalle(request,pk):
     proveedor=get_object_or_404(Proveedor.objects.select_related("categoria"),pk=pk,empresa=_empresa(request))
+    contexto = bandeja.panel_proveedor(request, _empresa(request), proveedor)
+    contexto["consulta_pagina"] = bandeja.lectura.query(request, (
+        "q", "estado", "categoria", "nivel_riesgo", "moneda_habitual", "condicion_pago",
+        "documentacion_completa", "es_proveedor_critico", "es_preferido",
+    ), page=True)
     return render(request,"compras/detalle.html",{
-        "proveedor":proveedor,"documentos":obtener_documentos(proveedor,_empresa(request)),
+        "empresa": _empresa(request), **contexto, "proveedor":proveedor,"documentos":bandeja.documentos(request, _empresa(request), proveedor),
         "contacto_form":ContactoProveedorForm(empresa=_empresa(request)),
         "direccion_form":DireccionProveedorForm(empresa=_empresa(request)),
         "producto_form":ProductoProveedorForm(empresa=_empresa(request)),
+        "bancos_visibles": proveedor.cuentas_bancarias.filter(empresa=proveedor.empresa),
         "cuenta_form":CuentaBancariaProveedorForm(empresa=_empresa(request)),
         "legado_form":ProveedorLegadoMapForm(empresa=_empresa(request)),
         "transicion_form":TransicionForm(),

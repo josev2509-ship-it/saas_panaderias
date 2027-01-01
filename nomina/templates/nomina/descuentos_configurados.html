@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% load humanize %}{% block content %}
+<section class="el-page">
+  <header class="el-page-header"><div><nav class="el-breadcrumbs">Nómina / Configuración</nav><h1>Descuentos mensuales</h1><p>Una obligación mensual por empleado y concepto, distribuida sin duplicar centavos.</p></div><div class="ds-actions">{% if perms.nomina.add_asignacionconceptoempleado %}<a class="ds-btn" href="{% url 'nomina:descuento_configurar' %}">Nuevo descuento</a>{% endif %}<a class="ds-btn ds-btn--secondary" href="{% url 'rrhh:configuracion' %}">Configuración</a></div></header>
+  <div class="ds-enterprise-table-wrap"><table class="ds-enterprise-table"><thead><tr><th>Empleado</th><th>Concepto</th><th>Método y base</th><th>Importe/tasa</th><th>Distribución</th><th>Vigencia</th><th>Estado</th></tr></thead><tbody>
+  {% for x in objetos %}<tr><td>{{ x.empleado }}</td><td>{{ x.concepto.codigo }} · {{ x.concepto.nombre }}</td><td>{{ x.get_metodo_calculo_display }}<br><small>{{ x.get_base_calculo_display }}</small></td><td>{% if x.importe != None %}RD$ {{ x.importe|floatformat:2|intcomma }}{% else %}{{ x.tasa }}{% endif %}</td><td>{{ x.get_distribucion_display }}</td><td>{{ x.vigente_desde }} – {{ x.vigente_hasta|default:"Sin límite" }}</td><td>{% if x.activo %}<span class="ds-badge">ACTIVO</span>{% else %}INACTIVO{% endif %}</td></tr>{% empty %}<tr><td colspan="7">No hay descuentos mensuales configurados.</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>{% endblock %}

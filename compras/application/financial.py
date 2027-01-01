@@ -174,9 +174,18 @@ def anular_nota(*,context,tipo,nota_id,motivo):
 @transaction.atomic
 def revertir_aplicacion_nota(*,context,aplicacion_id,motivo):
     from contabilidad.api import revertir_documento
-    app=AplicacionNotaProveedor.objects.select_for_update().select_related("nota_credito","nota_debito","cuenta").get(pk=aplicacion_id,cuenta__empresa=context.empresa,revertida=False)
+    # Las FK alternativas son anulables. PostgreSQL no permite bloquear un LEFT JOIN.
+    app = AplicacionNotaProveedor.objects.select_for_update(of=("self",)).get(
+        pk=aplicacion_id, cuenta__empresa=context.empresa, revertida=False,
+    )
     if not motivo:raise ValidationError("El motivo de reversión es obligatorio.")
-    tipo="CREDITO" if app.nota_credito_id else "DEBITO";nota=app.nota_credito or app.nota_debito;cuenta=CuentaPorPagarEnterprise.objects.select_for_update().get(pk=app.cuenta_id);anterior=cuenta.saldo
+    tipo = "CREDITO" if app.nota_credito_id else "DEBITO"
+    modelo = NotaCreditoProveedor if app.nota_credito_id else NotaDebitoProveedor
+    nota = modelo.objects.select_for_update().get(
+        pk=app.nota_credito_id or app.nota_debito_id, empresa=context.empresa,
+    )
+    cuenta = CuentaPorPagarEnterprise.objects.select_for_update().get(pk=app.cuenta_id, empresa=context.empresa)
+    anterior = cuenta.saldo
     if tipo=="CREDITO":cuenta.saldo+=app.monto;nota.saldo_disponible+=app.monto;nota.save(update_fields=["saldo_disponible"])
     else:
         if cuenta.saldo<app.monto or cuenta.monto_original<app.monto:raise ValidationError("La cuenta no admite la reversión de la nota débito.")

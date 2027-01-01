@@ -70,7 +70,7 @@ class AplicacionAnticipoProveedor(models.Model):
     anticipo=models.ForeignKey(AnticipoProveedor,on_delete=models.PROTECT,related_name="aplicaciones");cuenta=models.ForeignKey(CuentaPorPagarEnterprise,on_delete=models.PROTECT,related_name="aplicaciones_anticipo");monto=models.DecimalField(max_digits=18,decimal_places=2);tasa_cambio=models.DecimalField(max_digits=18,decimal_places=6,default=1);diferencia_cambiaria=models.DecimalField(max_digits=18,decimal_places=2,default=0);revertida=models.BooleanField(default=False);clave_idempotencia=models.CharField(max_length=180);fecha=models.DateTimeField(auto_now_add=True)
     class Meta:constraints=[models.UniqueConstraint(fields=["anticipo","clave_idempotencia"],name="fin_aplic_ant_idem_uniq")]
 class SolicitudPago(EmpresaBase):
-    cuenta=models.ForeignKey(CuentaPorPagarEnterprise,on_delete=models.PROTECT);monto=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=15,default="BORRADOR")
+    cuenta=models.ForeignKey(CuentaPorPagarEnterprise,on_delete=models.PROTECT);monto=models.DecimalField(max_digits=18,decimal_places=2);estado=models.CharField(max_length=24,default="BORRADOR")
     fecha_prevista=models.DateField(null=True,blank=True);prioridad=models.CharField(max_length=10,choices=[("BAJA","Baja"),("MEDIA","Media"),("ALTA","Alta"),("URGENTE","Urgente")],default="MEDIA");cuenta_prevista=models.ForeignKey("tesoreria.CuentaBancariaEmpresa",on_delete=models.PROTECT,null=True,blank=True,related_name="pagos_programados");observacion=models.TextField(blank=True)
 class OrdenPago(EmpresaBase):
     METODOS=[(x,x.title()) for x in ("TRANSFERENCIA","CHEQUE","DEPOSITO","COMPENSACION")];numero=models.CharField(max_length=30);solicitud=models.OneToOneField(SolicitudPago,on_delete=models.PROTECT);estado=models.CharField(max_length=15,default="BORRADOR");metodo=models.CharField(max_length=20,choices=METODOS,default="TRANSFERENCIA");referencia=models.CharField(max_length=100,blank=True);retencion=models.DecimalField(max_digits=18,decimal_places=2,default=0);movimiento_tesoreria_id=models.PositiveBigIntegerField(null=True,blank=True)
@@ -89,6 +89,104 @@ class CompensacionP2P(EmpresaBase):
 
 class HistorialCompensacionP2P(models.Model):
     compensacion=models.ForeignKey(CompensacionP2P,on_delete=models.CASCADE,related_name="historial");estado_anterior=models.CharField(max_length=12);estado_nuevo=models.CharField(max_length=12);usuario=models.ForeignKey(settings.AUTH_USER_MODEL,on_delete=models.SET_NULL,null=True);comentario=models.TextField(blank=True);fecha=models.DateTimeField(auto_now_add=True)
+
+class AplicacionUMPI(EmpresaBase):
+    ESTADOS = [
+        ("PROPUESTA", "Propuesta"),
+        ("APLICADA", "Aplicada"),
+        ("PARCIALMENTE_REVERSADA", "Parcialmente reversada"),
+        ("REVERSADA", "Reversada"),
+        ("ANULADA", "Anulada"),
+    ]
+    proveedor = models.ForeignKey(
+        "compras.Proveedor", on_delete=models.PROTECT, related_name="aplicaciones_umpi"
+    )
+    cuenta_cobrar = models.ForeignKey(
+        "comercial.CuentaPorCobrar", on_delete=models.PROTECT, related_name="aplicaciones_umpi"
+    )
+    cesion_factoring = models.ForeignKey(
+        "comercial.CesionFactoring", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="aplicaciones_umpi",
+    )
+    moneda = models.ForeignKey("catalogos.MonedaEmpresa", on_delete=models.PROTECT)
+    referencia = models.CharField(max_length=100)
+    periodo_referencia = models.CharField(max_length=30, blank=True)
+    fecha_documento = models.DateField()
+    soporte_referencia = models.CharField(max_length=180, blank=True)
+    estado = models.CharField(max_length=24, choices=ESTADOS, default="PROPUESTA")
+    total_propuesto = models.DecimalField(max_digits=18, decimal_places=2)
+    total_aplicado = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    clave_idempotencia = models.CharField(max_length=180)
+    contenido_hash = models.CharField(max_length=64)
+    aplicado_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="aplicaciones_umpi_ejecutadas",
+    )
+    aplicado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-creado_en", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["empresa", "clave_idempotencia"], name="fin_umpi_emp_idem_uniq"
+            ),
+            models.CheckConstraint(
+                condition=Q(total_propuesto__gt=0), name="fin_umpi_total_pos_ck"
+            ),
+        ]
+        permissions = [
+            ("aplicar_umpi", "Puede aplicar facturas UMPI"),
+            ("revertir_umpi", "Puede revertir aplicaciones UMPI"),
+        ]
+
+
+class LineaAplicacionUMPI(models.Model):
+    ESTADOS = [
+        ("PROPUESTA", "Propuesta"),
+        ("APLICADA", "Aplicada"),
+        ("REVERSADA", "Reversada"),
+    ]
+    aplicacion = models.ForeignKey(
+        AplicacionUMPI, on_delete=models.PROTECT, related_name="lineas"
+    )
+    cuenta_pagar = models.ForeignKey(
+        CuentaPorPagarEnterprise, on_delete=models.PROTECT, related_name="lineas_umpi"
+    )
+    factura_proveedor = models.ForeignKey(
+        FacturaProveedor, on_delete=models.PROTECT, related_name="lineas_umpi"
+    )
+    compensacion = models.OneToOneField(
+        CompensacionP2P, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="linea_umpi",
+    )
+    moneda = models.ForeignKey("catalogos.MonedaEmpresa", on_delete=models.PROTECT)
+    monto_original = models.DecimalField(max_digits=18, decimal_places=2)
+    saldo_preliminar = models.DecimalField(max_digits=18, decimal_places=2)
+    monto_propuesto = models.DecimalField(max_digits=18, decimal_places=2)
+    saldo_cxp_antes = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    saldo_cxp_despues = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    saldo_cxc_antes = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    saldo_cxc_despues = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    estado = models.CharField(max_length=12, choices=ESTADOS, default="PROPUESTA")
+    aplicada_en = models.DateTimeField(null=True, blank=True)
+    reversada_en = models.DateTimeField(null=True, blank=True)
+    reversada_por = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="lineas_umpi_reversadas",
+    )
+    motivo_reversion = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["aplicacion", "cuenta_pagar"], name="fin_umpi_linea_cxp_uniq"
+            ),
+            models.CheckConstraint(
+                condition=Q(monto_propuesto__gt=0), name="fin_umpi_linea_monto_pos_ck"
+            ),
+        ]
+
 
 class RetencionProveedor(EmpresaBase):
     TIPOS=[("ITBIS","ITBIS"),("ISR","ISR"),("OTRA","Otra")];ESTADOS=[(x,x.replace("_"," ").title()) for x in ("BORRADOR","PENDIENTE_APROBACION","APROBADA","RECHAZADA","APLICADA","ANULADA","REVERTIDA")]

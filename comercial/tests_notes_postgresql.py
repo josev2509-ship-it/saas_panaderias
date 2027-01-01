@@ -37,7 +37,12 @@ class NotesPostgreSQLConcurrencyTest(TransactionTestCase):
     def _parallel(self,callback):
         barrier=Barrier(2)
         def run(index):
-            connections.close_all();barrier.wait();return callback(index)
+            connections.close_all()
+            try:
+                barrier.wait()
+                return callback(index)
+            finally:
+                connections.close_all()
         with ThreadPoolExecutor(max_workers=2) as pool:return [f.result() for f in (pool.submit(run,1),pool.submit(run,2))]
 
     def test_dos_solicitudes_no_reservan_el_mismo_ncf(self):

@@ -11,12 +11,12 @@ def facturas(*,empresa,moneda=None,cliente=None,estado=None,limit=100):
  if estado:qs=qs.filter(estado=estado)
  return list(qs.order_by("-fecha","-pk")[:limit])
 def cobros(*,empresa,moneda=None,cliente=None,limit=100):
- qs=ReciboCobro.objects.filter(empresa=empresa).select_related("cliente","moneda__moneda").prefetch_related("aplicaciones__cuenta__factura")
+ qs=ReciboCobro.objects.filter(empresa=empresa).select_related("cliente","moneda__moneda").prefetch_related("aplicaciones__cuenta__factura","aplicaciones__cuenta__factura_historica")
  if moneda:qs=qs.filter(moneda_id=getattr(moneda,"pk",moneda))
  if cliente:qs=qs.filter(cliente_id=getattr(cliente,"pk",cliente))
  return list(qs.order_by("-fecha","-pk")[:limit])
 def cuentas_cobrar(*,empresa,moneda=None,cliente=None,estado=None,limit=100):
- qs=CuentaPorCobrar.objects.filter(empresa=empresa).select_related("cliente","factura","moneda__moneda").prefetch_related("movimientos","aplicaciones")
+ qs=CuentaPorCobrar.objects.filter(empresa=empresa).select_related("cliente","factura","factura_historica__comprobante","moneda__moneda").prefetch_related("movimientos","aplicaciones")
  if moneda:qs=qs.filter(moneda_id=getattr(moneda,"pk",moneda))
  if cliente:qs=qs.filter(cliente_id=getattr(cliente,"pk",cliente))
  if estado:qs=qs.filter(estado=estado)

@@ -59,6 +59,7 @@ def _event(context, cls, proveedor, suffix, payload=None):
 def crear_proveedor(*, context, datos):
     _perm(context, "add_proveedor")
     data = dict(datos)
+    data.pop("tipo_identificacion", None)
     data.pop("estado", None)
     if not data.get("codigo"):
         data["codigo"] = obtener_siguiente_numero(
@@ -78,6 +79,7 @@ def crear_proveedor(*, context, datos):
 @transaction.atomic
 def actualizar_proveedor(*, context, proveedor_id, datos):
     _perm(context, "change_proveedor")
+    datos = {key: value for key, value in datos.items() if key != "tipo_identificacion"}
     proveedor = Proveedor.objects.select_for_update().get(pk=proveedor_id, empresa=context.empresa)
     antes = {k: str(getattr(proveedor, k, "")) for k in datos if k != "estado"}
     for campo, valor in datos.items():

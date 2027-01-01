@@ -1,0 +1,11 @@
+{% extends "compras/operacion/base.html" %}{% load humanize %}
+{% block titulo %}Pagos a proveedores{% endblock %}{% block nombre %}Pagos a proveedores{% endblock %}
+{% block descripcion %}Órdenes de pago de la empresa. La autorización no es un egreso de tesorería.{% endblock %}
+{% block acciones %}{% if perms.contabilidad.view_cuentaporpagarenterprise and perms.contabilidad.add_solicitudpago %}<a class="p8-primary" href="{% url 'core:enterprise_payment_create_general' %}">Registrar pago</a>{% endif %}{% endblock %}
+{% block cuerpo %}
+<form class="p8-filters"><label>Orden, proveedor, referencia o factura<input type="search" name="q" value="{{ q }}"></label><label>Estado de orden<input name="estado" value="{{ estado }}"></label>
+<div class="p8-actions"><button>Filtrar</button><a href="{% url 'compras:p2p_recurso_lista' 'pagos' %}">Limpiar</a></div></form>
+<section><h2>Órdenes recientes</h2>
+{% for x in pagina %}<a class="p8-row" href="{% url 'compras:p2p_recurso_detalle' 'pagos' x.pk %}?{{ consulta_pagina }}"><span>{{ x.numero }} · {{ x.solicitud.cuenta.proveedor.razon_social }}<small>Factura {{ x.solicitud.cuenta.factura.numero }} · {{ x.referencia|default:"Sin referencia" }}</small></span><span>{{ x.estado }} · Ver detalle →</span></a>
+{% empty %}{% if hay_datos %}Sin coincidencias.{% else %}Sin órdenes de pago.{% endif %}{% endfor %}</section>
+{% include "compras/operacion/paginacion.html" %}{% endblock %}

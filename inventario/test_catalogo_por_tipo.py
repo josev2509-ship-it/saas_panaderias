@@ -148,3 +148,10 @@ class CatalogoPorTipoTests(TestCase):
         respuesta = self.client.get(reverse("inventario:descargar_plantilla"))
         self.assertEqual(respuesta.status_code, 200)
         self.assertGreater(len(respuesta.content), 0)
+
+    def test_desactivacion_no_es_consulta_ni_operacion_sin_permiso(self):
+        url = reverse("inventario:desactivar_producto_inventario", args=[self.pt.pk])
+        self.assertEqual(self.client.get(url).status_code, 405)
+        self.assertEqual(self.client.post(url).status_code, 403)
+        self.pt.refresh_from_db()
+        self.assertTrue(self.pt.activo)

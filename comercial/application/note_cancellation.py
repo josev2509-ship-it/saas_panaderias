@@ -16,6 +16,9 @@ from comercial.domain.o2c_full_events import (
     NotaAnulacionSolicitada,
 )
 from comercial.models import (
+    CuentaPorCobrar,
+    EvidenciaFiscalAnulacionNota,
+    FacturaVenta,
     MovimientoCxC,
     NotaCreditoVenta,
     NotaDebitoVenta,
@@ -68,6 +71,18 @@ def _nota_bloqueada(*, context, tipo, nota_id):
     )
 
 
+def _solicitud_bloqueada(*, context, solicitud_id):
+    solicitud = (
+        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
+        .select_related("nota_credito", "nota_debito")
+        .get(pk=solicitud_id, empresa=context.empresa)
+    )
+    if (solicitud.nota is None or solicitud.nota.empresa_id != context.empresa.pk
+            or solicitud.nota.factura.empresa_id != context.empresa.pk):
+        raise PermissionDenied
+    return solicitud
+
+
 @transaction.atomic
 def solicitar_anulacion_nota(*,context,tipo,nota_id,motivo):
     _permiso(context,"solicitar_anulacion_nota")
@@ -99,11 +114,7 @@ def solicitar_anulacion_nota(*,context,tipo,nota_id,motivo):
 @transaction.atomic
 def autorizar_anulacion_nota(*,context,solicitud_id):
     _permiso(context,"autorizar_anulacion_nota")
-    solicitud=(
-        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
-        .select_related("nota_credito", "nota_debito")
-        .get(pk=solicitud_id, empresa=context.empresa)
-    )
+    solicitud=_solicitud_bloqueada(context=context,solicitud_id=solicitud_id)
     if solicitud.estado in {"AUTORIZADA","EJECUTADA"}:return solicitud
     if solicitud.estado!="SOLICITADA":raise ValidationError("La solicitud no está pendiente de autorización.")
     if solicitud.solicitado_por_id==getattr(context.usuario,"pk",None):raise ValidationError("La persona solicitante no puede autorizar la misma anulación.")
@@ -118,16 +129,64 @@ def rechazar_anulacion_nota(*,context,solicitud_id,motivo):
     _permiso(context,"autorizar_anulacion_nota")
     motivo=(motivo or "").strip()
     if not motivo:raise ValidationError("El motivo de rechazo es obligatorio.")
-    solicitud=(
-        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
-        .select_related("nota_credito", "nota_debito")
-        .get(pk=solicitud_id, empresa=context.empresa)
-    )
+    solicitud=_solicitud_bloqueada(context=context,solicitud_id=solicitud_id)
     if solicitud.estado=="RECHAZADA":return solicitud
     if solicitud.estado!="SOLICITADA":raise ValidationError("La solicitud no puede rechazarse en su estado actual.")
-    solicitud.estado="RECHAZADA";solicitud.autorizado_por=context.usuario;solicitud.autorizado_en=timezone.now();solicitud.save(update_fields=["estado","autorizado_por","autorizado_en","actualizado_en"])
+    solicitud.estado="RECHAZADA";solicitud.motivo_rechazo=motivo;solicitud.autorizado_por=context.usuario;solicitud.autorizado_en=timezone.now();solicitud.save(update_fields=["estado","motivo_rechazo","autorizado_por","autorizado_en","actualizado_en"])
     _audit(context,solicitud,"Anulación de nota rechazada.",antes={"estado":"SOLICITADA"},despues={"estado":"RECHAZADA","motivo_rechazo":motivo})
     _emit(context,NotaAnulacionRechazada,solicitud,"rechazada",{"motivo":motivo})
+    return solicitud
+
+
+@transaction.atomic
+def documentar_gestion_fiscal_nota(*,context,solicitud_id,referencia,resultado,procedencia,fecha_gestion,archivo=None):
+    _permiso(context,"documentar_gestion_fiscal_nota")
+    solicitud=_solicitud_bloqueada(context=context,solicitud_id=solicitud_id)
+    if solicitud.estado!="AUTORIZADA":raise ValidationError("La solicitud debe estar autorizada para documentar la gestión fiscal.")
+    if solicitud.estado_fiscal!="PENDIENTE_GESTION_FISCAL" or not solicitud.nota.ncf:
+        raise ValidationError("La solicitud no requiere documentación fiscal pendiente.")
+    referencia=(referencia or "").strip();resultado=(resultado or "").strip();procedencia=(procedencia or "").strip()
+    if not referencia or not resultado or not procedencia or not fecha_gestion:
+        raise ValidationError("Referencia, resultado, procedencia y fecha de gestión son obligatorios.")
+    hash_archivo="";nombre_original="";tipo_contenido="";tamano=0
+    if archivo:
+        extension=("."+archivo.name.rsplit(".",1)[-1].lower()) if "." in archivo.name else ""
+        if extension not in {".pdf",".jpg",".jpeg",".png"}:raise ValidationError("El soporte debe ser PDF, JPG o PNG.")
+        if archivo.size>5*1024*1024:raise ValidationError("El soporte no puede superar 5 MB.")
+        digest=hashlib.sha256()
+        for chunk in archivo.chunks():digest.update(chunk)
+        archivo.seek(0);hash_archivo=digest.hexdigest();nombre_original=archivo.name[:255];tipo_contenido=getattr(archivo,"content_type","")[:100];tamano=archivo.size
+    fuente=context.clave_idempotente or f"{solicitud.pk}|{referencia}|{resultado}|{procedencia}|{fecha_gestion.isoformat()}|{hash_archivo}"
+    clave=hashlib.sha256(fuente.encode("utf-8")).hexdigest()
+    existente=EvidenciaFiscalAnulacionNota.objects.filter(empresa=context.empresa,clave_idempotencia=clave).first()
+    if existente:return existente
+    evidencia=EvidenciaFiscalAnulacionNota(
+        empresa=context.empresa,solicitud=solicitud,referencia=referencia,resultado=resultado,
+        procedencia=procedencia,fecha_gestion=fecha_gestion,archivo=archivo or "",
+        nombre_original=nombre_original,tipo_contenido=tipo_contenido,tamano=tamano,
+        hash_archivo=hash_archivo,clave_idempotencia=clave,registrado_por=context.usuario,
+        creado_por=context.usuario,
+    )
+    evidencia.full_clean();evidencia.save()
+    _audit(context,solicitud,"Gestión fiscal documentada manualmente.",despues={"evidencia_id":evidencia.pk,"referencia":referencia,"procedencia":procedencia,"fecha_gestion":fecha_gestion.isoformat(),"hash_archivo":hash_archivo})
+    return evidencia
+
+
+@transaction.atomic
+def confirmar_gestion_fiscal_nota(*,context,solicitud_id):
+    _permiso(context,"confirmar_gestion_fiscal_nota")
+    solicitud=_solicitud_bloqueada(context=context,solicitud_id=solicitud_id)
+    if solicitud.estado_fiscal=="GESTION_FISCAL_CONFIRMADA":return solicitud
+    if solicitud.estado!="AUTORIZADA" or not solicitud.nota.ncf:
+        raise ValidationError("La solicitud no está autorizada para confirmación fiscal.")
+    if solicitud.estado_fiscal!="PENDIENTE_GESTION_FISCAL":raise ValidationError("La gestión fiscal no está pendiente.")
+    if not solicitud.evidencias_fiscales.exists():raise ValidationError("Debe documentar la gestión fiscal antes de confirmarla.")
+    solicitud.estado_fiscal="GESTION_FISCAL_CONFIRMADA"
+    solicitud.gestion_fiscal_confirmada_por=context.usuario
+    solicitud.gestion_fiscal_confirmada_en=timezone.now()
+    solicitud.gestion_fiscal_confirmacion_origen="MANUAL"
+    solicitud.save(update_fields=["estado_fiscal","gestion_fiscal_confirmada_por","gestion_fiscal_confirmada_en","gestion_fiscal_confirmacion_origen","actualizado_en"])
+    _audit(context,solicitud,"Gestión fiscal confirmada manualmente.",antes={"estado_fiscal":"PENDIENTE_GESTION_FISCAL"},despues={"estado_fiscal":"GESTION_FISCAL_CONFIRMADA","origen":"MANUAL","responsable_id":context.usuario.pk})
     return solicitud
 
 
@@ -140,17 +199,16 @@ def _estado_documentos(cuenta):
 @transaction.atomic
 def ejecutar_anulacion_nota(*,context,solicitud_id):
     _permiso(context,"ejecutar_anulacion_nota")
-    solicitud=(
-        SolicitudAnulacionNotaVenta.objects.select_for_update(of=("self",))
-        .select_related("nota_credito", "nota_debito")
-        .get(pk=solicitud_id, empresa=context.empresa)
-    )
+    solicitud=_solicitud_bloqueada(context=context,solicitud_id=solicitud_id)
     if solicitud.estado=="EJECUTADA":return solicitud
     if solicitud.estado!="AUTORIZADA" or not solicitud.autorizado_por_id:raise ValidationError("La anulación debe estar autorizada antes de ejecutarse.")
     nota=_nota_bloqueada(context=context,tipo=solicitud.tipo_nota,nota_id=solicitud.nota.pk)
     if nota.estado=="ANULADA":raise ValidationError("La nota ya fue anulada por otro proceso.")
     if nota.estado!="EMITIDA":raise ValidationError("Solo se pueden anular notas emitidas.")
-    cuenta=nota.factura.cuenta_cobrar
+    if nota.ncf and (solicitud.estado_fiscal!="GESTION_FISCAL_CONFIRMADA" or not solicitud.gestion_fiscal_confirmada_por_id or not solicitud.gestion_fiscal_confirmada_en):
+        raise ValidationError("La gestión fiscal debe estar confirmada antes de revertir CxC y contabilidad.")
+    cuenta=CuentaPorCobrar.objects.select_for_update().get(factura_id=nota.factura_id,empresa=context.empresa)
+    factura=FacturaVenta.objects.select_for_update().get(pk=nota.factura_id,empresa=context.empresa)
     if solicitud.tipo_nota=="DEBITO" and cuenta.saldo<nota.total:
         raise ValidationError("La nota de débito tiene pagos posteriores; su reversión produciría un saldo a favor.")
 
@@ -162,9 +220,9 @@ def ejecutar_anulacion_nota(*,context,solicitud_id):
         cuenta.saldo+=nota.total
     else:
         cuenta.saldo-=nota.total;cuenta.monto_original-=nota.total
-    cuenta.estado,nota.factura.estado=_estado_documentos(cuenta)
+    cuenta.estado,factura.estado=_estado_documentos(cuenta)
     cuenta.save(update_fields=["saldo","monto_original","estado","actualizado_en"])
-    nota.factura.save(update_fields=["estado","actualizado_en"])
+    factura.save(update_fields=["estado","actualizado_en"])
     MovimientoCxC.objects.create(cuenta=cuenta,tipo="REVERSO",monto=nota.total,saldo_anterior=saldo_anterior,saldo_posterior=cuenta.saldo,referencia=f"ANUL:{nota.numero}")
     nota.estado="ANULADA";nota.save(update_fields=["estado","actualizado_en"])
     solicitud.estado="EJECUTADA";solicitud.ejecutado_por=context.usuario;solicitud.ejecutado_en=timezone.now();solicitud.asiento_reversion_id=getattr(reversa,"pk",None);solicitud.save(update_fields=["estado","ejecutado_por","ejecutado_en","asiento_reversion_id","actualizado_en"])

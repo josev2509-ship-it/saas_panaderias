@@ -89,7 +89,10 @@ def obtener_empresa_saas_usuario(user):
 
 def es_admin_empresa(user, empresa_operativa=None):
     """Valida el rol empresarial dentro del tenant efectivo del usuario."""
-    perfil = obtener_perfil_saas_usuario(user)
+    return _admin_del_perfil(obtener_perfil_saas_usuario(user), empresa_operativa)
+
+
+def _admin_del_perfil(perfil, empresa_operativa):
     if perfil is None or perfil.rol != "admin_empresa":
         return False
 
@@ -147,7 +150,11 @@ def empresa_operativa_usuario(user):
     if not getattr(user, "is_authenticated", False):
         return None
 
-    empresa_saas = obtener_empresa_saas_usuario(user)
+    return _operativa_con_perfil(user, obtener_perfil_saas_usuario(user))
+
+
+def _operativa_con_perfil(user, perfil):
+    empresa_saas = perfil.empresa if perfil else None
     vinculada = empresa_operativa_desde_saas(empresa_saas)
     directa = Empresa.objects.filter(usuario=user).first()
     if vinculada and directa and vinculada.pk != directa.pk:
@@ -265,6 +272,12 @@ def obtener_empresa_request(
     Empresa en el request porque sus banderas de acceso pueden cambiar dentro
     de una operación administrativa o una prueba transaccional.
     """
+    return _resolver_solicitud(request, permitir_soporte=permitir_soporte)[0]
+
+
+def _resolver_solicitud(request, *, permitir_soporte):
+    # Una lectura por resolución. No se cachean perfil, empresa ni permisos en el request.
+    perfil = obtener_perfil_saas_usuario(request.user)
     empresa = None
 
     if permitir_soporte and contexto_soporte_activo(request):
@@ -273,9 +286,14 @@ def obtener_empresa_request(
             empresa = contexto["empresa_operativa"]
 
     if empresa is None:
-        empresa = empresa_operativa_usuario(request.user)
+        empresa = _operativa_con_perfil(request.user, perfil) if request.user.is_authenticated else None
 
-    return empresa
+    return empresa, perfil
+
+
+def empresa_y_admin_para_plantilla(request):
+    empresa, perfil = _resolver_solicitud(request, permitir_soporte=True)
+    return empresa, _admin_del_perfil(perfil, empresa)
 
 
 def obtener_empresa_requerida(request, *, permitir_soporte=True):

@@ -14,6 +14,7 @@ from .models import Documento, TipoDocumento
 from .services import (
     anular_documento, crear_documento_asociado, reemplazar_documento,
     resolver_objeto_permitido,
+    documentos_visibles,
 )
 
 
@@ -30,7 +31,7 @@ def documentos_lista(request):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    qs = Documento.objects.filter(empresa=empresa).select_related("tipo_documento", "creado_por")
+    qs = documentos_visibles(request, empresa).select_related("tipo_documento", "creado_por")
     q = request.GET.get("q", "").strip()
     if q:
         qs = qs.filter(Q(titulo__icontains=q) | Q(nombre_original__icontains=q))
@@ -97,7 +98,7 @@ def documento_detalle(request, pk):
     if salida:
         return salida
     documento = get_object_or_404(
-        Documento.objects.select_related("tipo_documento", "creado_por", "documento_anterior"),
+        documentos_visibles(request, empresa).select_related("tipo_documento", "creado_por", "documento_anterior"),
         pk=pk, empresa=empresa,
     )
     return render(request, "documentos/documento_detalle.html", {
@@ -110,7 +111,17 @@ def documento_descargar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
+    if hasattr(documento, "emision_gh"):
+        # El registro de emisión ya contiene la auditoría de mutación. La
+        # consulta es una lectura y comparte hash y permisos con el centro.
+        from rrhh.emision_gh import adjunto, respuesta_pdf
+        return respuesta_pdf(adjunto(documento.emision_gh, request), f"GH-{pk}", True)
+    if documento.es_laboral_archivado:
+        response = FileResponse(documento.archivo.open("rb"), as_attachment=True,
+                                filename=documento.nombre_original)
+        response["Cache-Control"] = "private, no-store"
+        return response
     registrar_evento(
         empresa=empresa, usuario=request.user, request=request, objeto=documento.content_object,
         modulo="documentos", accion=EventoAuditoria.Accion.DESCARGAR_DOCUMENTO,
@@ -129,7 +140,7 @@ def documento_reemplazar(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
     form = ReemplazoDocumentoForm(request.POST, request.FILES)
     if form.is_valid():
         try:
@@ -154,7 +165,7 @@ def documento_anular(request, pk):
     empresa, salida = _empresa(request)
     if salida:
         return salida
-    documento = get_object_or_404(Documento, pk=pk, empresa=empresa)
+    documento = get_object_or_404(documentos_visibles(request, empresa), pk=pk, empresa=empresa)
     try:
         anular_documento(documento=documento, usuario=request.user, request=request)
     except ValidationError as error:

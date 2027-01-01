@@ -47,12 +47,42 @@ class FinancialServiceTest(TestCase):
         self.assertEqual(self.periodo.estado, "ABIERTO")
         self.assertTrue(EventoDominio.objects.filter(empresa=self.empresa, tipo_evento="PeriodoCerrado").exists())
 
+    def test_balance_incluye_resultado_abierto_y_no_simula_cierre(self):
+        from contabilidad.reportes import balance_general
+        original = self.asiento()
+        filtros = dict(empresa=self.empresa, moneda=self.moneda, hasta=date.today())
+        result = balance_general(**filtros)
+        self.assertEqual(Decimal(result["activo"]), Decimal("100"))
+        self.assertEqual(Decimal(result["patrimonio"]), 0)
+        self.assertEqual(Decimal(result["resultado"]), Decimal("100"))
+        self.assertEqual(Decimal(result["patrimonio_total"]), Decimal("100"))
+        self.assertEqual(Decimal(result["diferencia"]), 0)
+        revertir_asiento(context=self.context, asiento=original, motivo="Contrapartida al corte de prueba")
+        self.assertEqual(Decimal(balance_general(**filtros)["patrimonio_total"]), 0)
+
     def test_reversion_balanceada_e_idempotente(self):
         asiento = self.asiento()
         reversa = revertir_asiento(context=self.context, asiento=asiento, motivo="Corrección")
         segunda = revertir_asiento(context=self.context, asiento=asiento, motivo="Corrección")
         self.assertEqual(reversa.pk, segunda.pk)
         self.assertEqual(reversa.total_debito, reversa.total_credito)
+
+    def test_diario_mayor_y_balanza_no_pierden_el_devengo_reversado(self):
+        from . import reportes
+        from .api import balanza
+
+        original = self.asiento()
+        inverso = revertir_asiento(context=self.context, asiento=original, motivo="Retorno de prueba")
+        origenes = {original.pk, inverso.pk}
+        self.assertEqual({a['id'] for a in reportes.diario(empresa=self.empresa)}, origenes)
+        mayor = reportes.mayor(empresa=self.empresa, cuenta=self.debito.codigo)
+        self.assertEqual({a['asiento_id'] for a in mayor}, origenes)
+        for filas in (reportes.saldos(empresa=self.empresa), balanza(empresa=self.empresa, periodo=self.periodo)):
+            self.assertEqual(len(filas), 2)
+            for linea in filas:
+                self.assertEqual(linea['debito'], original.total_debito)
+                self.assertEqual(linea['credito'], original.total_credito)
+        self.assertEqual(Decimal(reportes.estado_resultados(empresa=self.empresa)['resultado']), 0)
 
     def test_importacion_bancaria_preview_confirmacion_y_duplicados(self):
         cuenta = CuentaBancariaEmpresa.objects.create(empresa=self.empresa, banco="Banco", numero_enmascarado="****1234", moneda=self.moneda)

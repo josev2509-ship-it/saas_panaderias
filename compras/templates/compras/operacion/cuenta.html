@@ -1,0 +1,23 @@
+{% extends "compras/operacion/base.html" %}{% load humanize %}
+{% block titulo %}CxP · {{ cuenta.factura.numero }}{% endblock %}
+{% block nombre %}Cuenta por pagar · {{ cuenta.factura.numero }}{% endblock %}
+{% block descripcion %}{{ cuenta.proveedor.razon_social }} · {{ cuenta.factura.ncf|default:"Sin NCF" }} · {{ estado_saldo }}{% endblock %}
+{% block acciones %}<a href="{{ volver }}">← Volver a la cartera</a>
+{% if resumen.puede_pagar and perms.contabilidad.add_solicitudpago %}<a class="p8-primary" href="{% url 'core:enterprise_payment_create' cuenta.pk %}?{{ consulta_pagina }}">Registrar pago</a>{% endif %}{% endblock %}
+{% block cuerpo %}
+<section><h2>Origen</h2><div class="p8-links"><span>Emitida {{ cuenta.factura.fecha|date:"d/m/Y" }} · {{ cuenta.factura.get_estado_display }}</span>
+<span>Vence: {{ cuenta.vence_el|date:"d/m/Y"|default:"Sin vencimiento registrado" }}</span>
+{% if empresa.modulo_compras %}
+{% if perms.compras.view_proveedor %}<a href="{% url 'compras:detalle' cuenta.proveedor_id %}">Ficha del proveedor</a>{% endif %}
+{% if perms.contabilidad.view_facturaproveedor %}<a href="{% url 'compras:p2p_recurso_detalle' 'facturas' cuenta.factura_id %}">Ver factura original</a>{% endif %}{% endif %}</div></section>
+{% include "compras/operacion/resumen.html" %}
+<section><h2>Historial de la cuenta</h2><p>Fecha de registro de cada efecto. No representa la fecha de conciliación.</p>
+<div class="p8-scroll" tabindex="0" role="region" aria-label="Historial"><table><thead><tr><th>Registro</th><th>Origen</th><th>Antes</th><th>Movimiento ±</th><th>Después</th></tr></thead><tbody>
+{% for m in resumen.movimientos %}<tr><td>{{ m.fecha|date:"d/m/Y H:i" }}</td><td>{{ m.tipo }} · #{{ m.pk }}</td><td>{{ m.saldo_anterior|floatformat:2|intcomma }}</td><td>{{ m.monto|floatformat:2|intcomma }}</td><td>{{ m.saldo_posterior|floatformat:2|intcomma }}</td></tr>
+{% empty %}<tr><td colspan="5">Sin historial de movimientos disponible.</td></tr>{% endfor %}
+</tbody></table></div></section>
+{% if perms.contabilidad.view_ordenpago %}<section><h2>Pagos vinculados</h2>
+{% for a in pagos %}<div class="p8-row"><span>{% if empresa.modulo_compras %}<a href="{% url 'compras:p2p_recurso_detalle' 'pagos' a.orden_id %}">{{ a.orden.numero }}</a>{% else %}{{ a.orden.numero }}{% endif %} · {{ a.orden.estado }}<small>{{ a.orden.referencia }}</small></span><strong>{{ a.monto|floatformat:2|intcomma }}</strong></div>{% empty %}<p>Sin órdenes aplicadas.</p>{% endfor %}</section>{% endif %}
+{% if perms.contabilidad.view_compensacionp2p %}{% include "compras/operacion/historia.html" %}{% endif %}
+{% include "compras/operacion/soportes.html" with tipo="cuenta por pagar" %}
+{% endblock %}

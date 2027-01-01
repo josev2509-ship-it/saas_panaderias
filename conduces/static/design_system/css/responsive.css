@@ -10,3 +10,63 @@
 @media(max-width:1100px){.ds-kpi-ribbon{grid-template-columns:repeat(4,minmax(150px,1fr))}.ds-attention-grid{grid-template-columns:repeat(3,minmax(140px,1fr))}}
 @media(max-width:768px){.ds-dashboard-grid--executive{grid-template-columns:1fr}.ds-kpi-ribbon{grid-template-columns:repeat(2,minmax(145px,1fr))}.ds-attention-grid{grid-template-columns:repeat(2,minmax(135px,1fr))}.ds-quick-grid--executive{grid-template-columns:repeat(2,minmax(0,1fr))}.ds-widget{padding:var(--ds-space-4)}}
 @media(max-width:420px){.ds-kpi-ribbon,.ds-attention-grid,.ds-quick-grid--executive{grid-template-columns:1fr}}
+
+/* Una navegación de pantalla completa empieza siempre con el contenido disponible. */
+body:not(.ds-nav-open) #app-sidebar {display:none}
+body:not(.ds-nav-open) .app-content {margin-left:0}
+.ds-menu-toggle, #app-sidebar .ds-sidebar-close {display:inline-flex!important}
+#app-sidebar .ds-brand {padding-right:2.5rem}
+#app-sidebar .ds-sidebar-close {top:.75rem;right:.75rem}
+@media (prefers-reduced-motion:reduce) {
+  #app-sidebar, .app-content {transition:none}
+}
+/* La portada oculta su cabecera estándar; el acceso al menú nunca se oculta. */
+body.premium-dashboard-page .app-content > .ds-topbar {
+  display:flex; height:auto; min-height:0; background:transparent; border:0;
+  padding:.55rem clamp(.8rem,2vw,2rem) 0; box-shadow:none;
+}
+body.premium-dashboard-page .ds-topbar-left > :not(.ds-menu-toggle),
+body.premium-dashboard-page .ds-topbar-right {display:none}
+@media(max-width:768px) {
+  body.ds-nav-open #app-sidebar {z-index:calc(var(--ds-z-overlay,50) + 2)}
+}
+/* Los títulos largos no compiten con el favorito ni con las acciones de fila. */
+.ds-main > button.ds-favorite-fab {float:none;position:static;display:flex;width:fit-content;margin:0 0 .8rem auto}
+.ds-main :is(.crumbs,.ds-breadcrumbs,.ds-crumbs,.breadcrumb,.topbar h1){overflow-wrap:anywhere;white-space:normal;max-width:100%}
+.ds-main,.ds-main > :is(section,main,article,div){min-width:0}
+.ds-main .topbar>div,.ds-main .com-hero>div{min-width:0;max-width:100%}
+@media(max-width:768px){
+  .ds-main :is(.umpi-index,.umpi-detail,.umpi-form,.umpi-list,.umpi-create) :is(h1,h2,small,p,.btn,a){overflow-wrap:anywhere;white-space:normal}
+  .ds-main :is(.umpi-index,.umpi-detail,.umpi-form,.umpi-list,.umpi-create) :is(.topbar,.actions,.form-actions){display:flex;flex-wrap:wrap;align-items:flex-start;gap:.65rem;min-width:0;max-width:100%}
+  .ds-main :is(.umpi-index,.umpi-detail,.umpi-form,.umpi-list,.umpi-create) :is(.topbar,.form-grid,.status-grid,.detail-grid,.umpi-actions,.umpi-metrics){grid-template-columns:minmax(0,1fr)}
+  .ds-main :is(.umpi-index,.umpi-detail,.umpi-form,.umpi-list,.umpi-create) .topbar{flex-direction:column}
+  .ds-main :is(.umpi-index,.umpi-detail,.umpi-form,.umpi-list,.umpi-create) :is(.card,.topbar>*,form,label,select,input){min-width:0;max-width:100%}
+}
+.ds-main .com-page .com-hero .actions {display:flex!important;flex-wrap:wrap!important;align-items:center;gap:.5rem;max-width:100%;min-width:0}
+.ds-main .com-page .com-hero .actions form {display:contents!important}
+.ds-main .com-page .com-hero .actions form button {position:static!important;width:auto!important;min-width:max-content!important}
+@media(max-width:768px) {
+  /* Las barras de búsqueda deben seguir al contenido, no cubrir la cabecera. */
+  .ds-main form.ds-demo-form-actions {position:static}
+  .ds-main .ds-demo-breadcrumbs {min-width:0;max-width:100%;flex-wrap:wrap;overflow:visible;white-space:normal;overflow-wrap:break-word}
+  .ds-main .ds-demo-breadcrumbs > * {min-width:0;overflow-wrap:break-word}
+  .ds-main .topbar .ds-demo-breadcrumbs {flex-basis:100%;width:100%}
+  .ds-main :is(.umpi-index,.umpi-detail) {width:100%;min-width:0;max-width:100%;contain:inline-size;box-sizing:border-box;padding:0}
+  .ds-main :is(.umpi-index,.umpi-detail) :is(.card,.metric-grid,.metric-card,.el-table-shell,.topbar,.el-status,.ds-help,.ds-form,.umpi-detail-table) {
+    min-width:0;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere
+  }
+  .ds-main :is(.umpi-index,.umpi-detail) :is(.metric-grid,.ds-form){grid-template-columns:minmax(0,1fr)!important}
+  .ds-main .umpi-index .umpi-index-table td[data-label]{flex-wrap:wrap}
+}
+
+/* Un identificador fiscal o una huella completa no deben ensanchar la página. */
+.ds-main .nota-archivo {overflow-wrap:anywhere}
+.ds-main .nota-archivo code {white-space:normal;word-break:break-all;font-size:.875em}
+.ds-main .nota-partidas table.ds-enterprise-table {min-width:44rem;table-layout:auto}
+.ds-main .nota-partidas :is(th,td):not(:first-child) {white-space:nowrap;overflow-wrap:normal;word-break:normal;text-align:right}
+@media(max-width:768px) {
+  .ds-main .nota-partidas {overflow-x:auto;min-width:0;max-width:100%;overscroll-behavior-inline:contain}
+  .ds-main .nota-partidas table.ds-enterprise-table {min-width:44rem!important;table-layout:auto!important}
+  .ds-main .payroll-detail .ds-tabs {display:flex;flex-wrap:wrap;gap:.3rem;overflow:visible}
+  .ds-main .payroll-detail .ds-tabs .ds-tab {min-width:0;white-space:normal;flex:1 1 9rem;justify-content:center;text-align:center}
+}

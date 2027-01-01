@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from django import forms
 from django.contrib.auth.decorators import login_required, permission_required
+from django.core.exceptions import PermissionDenied
 from django.contrib.contenttypes.models import ContentType
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -74,6 +75,9 @@ class ExtractoForm(TenantForm):
 def lista(request,recurso):
     empresa=_empresa(request);mapping={"anticipos":AnticipoProveedor.objects.filter(empresa=empresa),"retenciones":RetencionProveedor.objects.filter(empresa=empresa),"certificados":CertificadoRetencionProveedor.objects.filter(empresa=empresa),"compensaciones":CompensacionP2P.objects.filter(empresa=empresa),"notas-credito":NotaCreditoProveedor.objects.filter(empresa=empresa),"notas-debito":NotaDebitoProveedor.objects.filter(empresa=empresa),"extractos":ImportacionExtractoBancario.objects.filter(empresa=empresa),"conciliaciones":ConciliacionBancaria.objects.filter(empresa=empresa)}
     if recurso not in mapping:return HttpResponse(status=404)
+    model = mapping[recurso].model
+    if not empresa or not request.user.has_perm(f"{model._meta.app_label}.view_{model._meta.model_name}"):
+        raise PermissionDenied
     qs=mapping[recurso];estado=request.GET.get("estado","").strip()
     if estado:qs=qs.filter(estado=estado)
     return render(request,"compras/p2p/finance_list.html",{"recurso":recurso,"objetos":qs.order_by("-pk")[:100],"estado":estado})
@@ -84,7 +88,17 @@ def lista(request,recurso):
 def detalle(request,recurso,pk):
     empresa=_empresa(request);mapping={"anticipos":AnticipoProveedor,"retenciones":RetencionProveedor,"certificados":CertificadoRetencionProveedor,"compensaciones":CompensacionP2P,"notas-credito":NotaCreditoProveedor,"notas-debito":NotaDebitoProveedor,"extractos":ImportacionExtractoBancario,"conciliaciones":ConciliacionBancaria}
     if recurso not in mapping:return HttpResponse(status=404)
-    obj=get_object_or_404(mapping[recurso],pk=pk,empresa=empresa);ctype=ContentType.objects.get_for_model(obj);documentos=Documento.objects.filter(empresa=empresa,content_type=ctype,object_id=obj.pk,estado="ACTIVO");historial=getattr(obj,"historial",None);cuentas=CuentaPorPagarEnterprise.objects.filter(empresa=empresa,proveedor_id=getattr(obj,"proveedor_id",getattr(getattr(obj,"factura",None),"proveedor_id",None)),saldo__gt=0);aplicaciones=getattr(obj,"aplicaciones",None);lineas=getattr(obj,"lineas",None)
+    model = mapping[recurso]
+    if not empresa or not request.user.has_perm(f"{model._meta.app_label}.view_{model._meta.model_name}"):
+        raise PermissionDenied
+    obj=get_object_or_404(mapping[recurso],pk=pk,empresa=empresa)
+    ctype=ContentType.objects.get_for_model(obj)
+    documentos=Documento.objects.filter(empresa=empresa,content_type=ctype,object_id=obj.pk,estado="ACTIVO").filter(confidencial=False) if request.user.has_perm("documentos.view_documento") else ()
+    historial=getattr(obj,"historial",None)
+    from .cartera import cuentas as cartera_empresa
+    cuentas=cartera_empresa(empresa).filter(proveedor_id=getattr(obj,"proveedor_id",getattr(getattr(obj,"factura",None),"proveedor_id",None)),saldo__gt=0) if request.user.has_perm("contabilidad.view_cuentaporpagarenterprise") else ()
+    aplicaciones=getattr(obj,"aplicaciones",None)
+    lineas=getattr(obj,"lineas",None)
     return render(request,"compras/p2p/finance_detail.html",{"recurso":recurso,"obj":obj,"documentos":documentos,"historial":historial.all() if historial is not None else [],"cuentas":cuentas,"aplicaciones":aplicaciones.filter(revertida=False) if aplicaciones is not None else [],"lineas":lineas.all() if lineas is not None else [],"conciliaciones":ConciliacionBancaria.objects.filter(empresa=empresa,estado="BORRADOR"),"movimientos":MovimientoTesoreria.objects.filter(empresa=empresa,conciliado=False)[:100]})
 
 

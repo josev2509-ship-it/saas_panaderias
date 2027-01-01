@@ -1,5 +1,5 @@
 from django.contrib import admin
-from django.urls import path, include
+from django.urls import path, include, re_path
 from django.contrib.auth import views as auth_views
 from django.conf import settings
 from django.conf.urls.static import static
@@ -59,6 +59,10 @@ urlpatterns = [
 
 # MEDIA FILES
 if settings.DEBUG:
+    # Ni siquiera el servidor de desarrollo debe servir comprobantes privados como estáticos.
+    urlpatterns += [
+        re_path(r"^media/(?P<media_path>(?:documentos|nomina|rrhh/documentos|comercial/notas)/.+)$", protected_media),
+    ]
     urlpatterns += static(
         settings.MEDIA_URL,
         document_root=settings.MEDIA_ROOT

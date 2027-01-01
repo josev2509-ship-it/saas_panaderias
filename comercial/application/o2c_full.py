@@ -128,12 +128,13 @@ def emitir_factura(*,context,pk):
     f.estado="EMITIDA";f.save();HistorialFacturaVenta.objects.create(factura=f,estado_anterior="BORRADOR",estado_nuevo="EMITIDA",usuario=context.usuario);c=CuentaPorCobrar.objects.create(empresa=context.empresa,factura=f,cliente=f.cliente,moneda=f.moneda,fecha_emision=f.fecha,fecha_vencimiento=f.vence_el,monto_original=f.total,saldo=f.total,creado_por=context.usuario);MovimientoCxC.objects.create(cuenta=c,tipo="CARGO",monto=f.total,saldo_anterior=0,saldo_posterior=f.total,referencia=f.numero);_audit(context,f,"Factura emitida y CxC creada.");_emit(context,FacturaVentaEmitida,f,"emitida");_emit(context,CuentaPorCobrarCreada,c,"creada");return f
 
 def _aging(c,hoy=None):
+    if not c.fecha_vencimiento:return "SIN_FECHA"
     dias=((hoy or timezone.localdate())-c.fecha_vencimiento).days
     return "CORRIENTE" if dias<=0 else "1_30" if dias<=30 else "31_60" if dias<=60 else "61_90" if dias<=90 else "91_120" if dias<=120 else "MAS_120"
 @transaction.atomic
 def actualizar_aging_cuenta(*,context,cuenta_id):
     c=CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_id,empresa=context.empresa);c.bucket_aging=_aging(c)
-    if c.saldo>0 and c.fecha_vencimiento<timezone.localdate():c.estado="EN_MORA"
+    if c.saldo>0 and c.fecha_vencimiento and c.fecha_vencimiento<timezone.localdate():c.estado="EN_MORA"
     c.save();return c
 @transaction.atomic
 def registrar_cobro(*,context,cliente,moneda,monto,metodo,fecha=None,referencia="",tasa_cambio=None,dimensiones=None):
@@ -144,15 +145,67 @@ def registrar_cobro(*,context,cliente,moneda,monto,metodo,fecha=None,referencia=
     o=ReciboCobro.objects.create(empresa=context.empresa,numero=_num(context,"REC"),cliente=cliente,moneda=moneda,tasa_cambio=tasa,dimensiones=dimensiones or {},fecha=fecha or timezone.localdate(),metodo=metodo,monto=monto,referencia=referencia,estado="REGISTRADO",creado_por=context.usuario);_audit(context,o,"Cobro registrado.");_emit(context,CobroRegistrado,o,"registrado");return o
 @transaction.atomic
 def aplicar_cobro(*,context,recibo_id,cuenta_id,monto,monto_cuenta=None):
-    r=ReciboCobro.objects.select_for_update().get(pk=recibo_id,empresa=context.empresa);c=CuentaPorCobrar.objects.select_for_update().select_related("factura").get(pk=cuenta_id,empresa=context.empresa,cliente=r.cliente);cobrado=Decimal(str(monto));aplicado=Decimal(str(monto_cuenta if monto_cuenta is not None else monto));tf=Decimal(str(c.factura.tasa_cambio));tc=Decimal(str(r.tasa_cambio));diferencia=(cobrado*tc-aplicado*tf).quantize(Decimal("0.01"))
+    recibo_cliente_id=ReciboCobro.objects.values_list("cliente_id",flat=True).get(pk=recibo_id,empresa=context.empresa)
+    c=(CuentaPorCobrar.objects.select_for_update(of=("self",)).select_related("factura").get(pk=cuenta_id,empresa=context.empresa,cliente_id=recibo_cliente_id))
+    r=ReciboCobro.objects.select_for_update().get(pk=recibo_id,empresa=context.empresa)
+    if r.estado not in {"REGISTRADO","PARCIALMENTE_APLICADO"}:raise ValidationError("El cobro no admite nuevas aplicaciones.")
+    cobrado=Decimal(str(monto));aplicado=Decimal(str(monto_cuenta if monto_cuenta is not None else monto));tf=Decimal(str(c.factura.tasa_cambio if c.factura_id else 1));tc=Decimal(str(r.tasa_cambio));diferencia=(cobrado*tc-aplicado*tf).quantize(Decimal("0.01"))
     if cobrado<=0 or aplicado<=0 or aplicado>c.saldo or r.monto_aplicado+cobrado>r.monto:raise ValidationError("Aplicación de cobro inválida.")
-    anterior=c.saldo;c.saldo-=aplicado;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";c.save();AplicacionCobro.objects.create(recibo=r,cuenta=c,monto=aplicado,monto_moneda_cobro=cobrado,tasa_factura=tf,tasa_cobro=tc,diferencia_cambiaria=diferencia);MovimientoCxC.objects.create(cuenta=c,tipo="COBRO",monto=aplicado,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=r.numero);r.monto_aplicado+=cobrado;r.estado="APLICADO" if r.monto_aplicado==r.monto else "PARCIALMENTE_APLICADO";r.save();c.factura.estado="COBRADA" if c.saldo==0 else "PARCIALMENTE_COBRADA";c.factura.save();_audit(context,r,"Cobro aplicado.");_emit(context,CobroAplicado,r,f"aplicado-{c.pk}",{"cuenta_id":c.pk,"monto_cuenta":str(aplicado),"monto_cobro":str(cobrado),"tasa_factura":str(tf),"tasa_cobro":str(tc),"diferencia_cambiaria":str(diferencia)});return c
+    if aplicado<=0 or aplicado>c.saldo:raise ValidationError("El monto aplicado excede el saldo pendiente.")
+    anterior=c.saldo;c.saldo-=aplicado;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";c.save(update_fields=["saldo","estado","actualizado_en"]);AplicacionCobro.objects.create(recibo=r,cuenta=c,monto=aplicado,monto_moneda_cobro=cobrado,tasa_factura=tf,tasa_cobro=tc,diferencia_cambiaria=diferencia);MovimientoCxC.objects.create(cuenta=c,tipo="COBRO",monto=aplicado,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=r.numero);r.monto_aplicado+=cobrado;r.estado="APLICADO" if r.monto_aplicado==r.monto else "PARCIALMENTE_APLICADO";r.save(update_fields=["monto_aplicado","estado","actualizado_en"])
+    if c.factura_id:c.factura.estado="COBRADA" if c.saldo==0 else "PARCIALMENTE_COBRADA";c.factura.save(update_fields=["estado","actualizado_en"])
+    _audit(context,r,"Cobro aplicado.");_emit(context,CobroAplicado,r,f"aplicado-{c.pk}",{"cuenta_id":c.pk,"monto_cuenta":str(aplicado),"monto_cobro":str(cobrado),"tasa_factura":str(tf),"tasa_cobro":str(tc),"diferencia_cambiaria":str(diferencia)});return c
 
 @transaction.atomic
-def solicitar_factoring(*,context,cuenta_id,factor,porcentaje,monto=None):
-    _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_related("factura").get(pk=cuenta_id,empresa=context.empresa);cedido=Decimal(str(monto if monto is not None else c.saldo))
+def solicitar_factoring(*,context,cuenta_id,factor="",entidad_factor_id=None,porcentaje=0,monto=None,modalidad_anticipo="PORCENTAJE",monto_anticipo=None,identificacion_factor="",contacto_factor="",referencia_contrato=""):
+    _perm(context,"gestionar_factoring_o2c");c=CuentaPorCobrar.objects.select_for_update(of=("self",)).select_related("factura","factura_historica").get(pk=cuenta_id,empresa=context.empresa)
+    if (c.documento.empresa_id != context.empresa.pk or c.cliente_id and c.cliente.empresa_id != context.empresa.pk
+            or c.moneda_id and c.moneda.empresa_id != context.empresa.pk):
+        raise ValidationError("La cuenta no corresponde a la empresa activa.")
+    if CesionFactoring.objects.filter(cuenta=c).exists():raise ValidationError("La cuenta ya tiene una cesión de factoring.")
+    # El cliente, el proveedor de materiales y el cesionario no son intercambiables.
+    if entidad_factor_id is not None:
+        if not str(entidad_factor_id).isascii() or not str(entidad_factor_id).isdigit() or len(str(entidad_factor_id)) > 18:
+            raise ValidationError("Entidad de factoring inválida.")
+        try:
+            entidad = EntidadFactoring.objects.select_for_update().get(
+                pk=entidad_factor_id, empresa=context.empresa, activa=True,
+            )
+        except (ValueError, TypeError, OverflowError, EntidadFactoring.DoesNotExist):
+            raise ValidationError("Seleccione una entidad de factoring activa de su empresa.")
+        if entidad.proveedor_id:
+            entidad.validar_tenant("proveedor")
+        factor, identificacion_factor, contacto_factor = entidad.nombre, entidad.identificacion, entidad.contacto
+    else:
+        # Alta directa del contrato original. Nunca inferir el proveedor por RNC o nombre.
+        factor = (factor or "").strip()
+        if not factor or len(factor) > 180:
+            raise ValidationError("Indique la entidad de factoring.")
+        if EntidadFactoring.objects.filter(empresa=context.empresa, nombre__iexact=factor).exclude(nombre=factor).exists():
+            raise ValidationError("Seleccione la entidad ya registrada en el catálogo.")
+        entidad, creada = EntidadFactoring.objects.get_or_create(
+            empresa=context.empresa, nombre=factor,
+            defaults=dict(identificacion=identificacion_factor, contacto=contacto_factor, creado_por=context.usuario),
+        )
+        if not creada:
+            entidad = EntidadFactoring.objects.select_for_update().get(pk=entidad.pk, empresa=context.empresa)
+            if (not entidad.activa or entidad.identificacion != identificacion_factor
+                    or entidad.contacto != contacto_factor):
+                raise ValidationError("Entidad ya registrada: revise los datos y seleccione una entidad activa.")
+            entidad.validar_tenant("proveedor")
+    cedido=Decimal(str(monto if monto is not None else c.saldo))
+    if not c.cliente_id or not c.moneda_id:raise ValidationError("La CxC requiere cliente y moneda confirmados antes de cederse.")
     if cedido<=0 or cedido>c.saldo:raise ValidationError("Monto de factoring inválido.")
-    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,factor=factor,porcentaje_anticipo=porcentaje,monto_cedido=cedido,moneda=c.moneda,tasa_cambio=c.factura.tasa_cambio,dimensiones=c.factura.dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+    porcentaje=Decimal(str(porcentaje or 0));anticipo=Decimal(str(monto_anticipo or 0)) if modalidad_anticipo=="MONTO_FIJO" else (cedido*porcentaje/Decimal("100")).quantize(Decimal("0.01"))
+    if modalidad_anticipo not in {"PORCENTAJE","MONTO_FIJO"} or anticipo<0 or anticipo>cedido:raise ValidationError("Anticipo de factoring inválido.")
+    porcentaje_equivalente=(anticipo/cedido*100).quantize(Decimal("0.01")) if cedido else Decimal("0")
+    tasa=c.factura.tasa_cambio if c.factura_id else Decimal("1");dimensiones=c.factura.dimensiones if c.factura_id else {}
+    o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,entidad_factor=entidad,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=tasa,dimensiones=dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
+
+@transaction.atomic
+def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones="",medio="TRANSFERENCIA",monto_anticipo=None,monto_remanente=None,monto_reserva=None,monto_no_aplicado=None,tasa_cambio=None):
+    from comercial.application.factoring_settlement import registrar_movimiento_factoring as registrar
+    return registrar(context=context,cesion_id=cesion_id,tipo=tipo,monto=monto,referencia=referencia,fecha_efectiva=fecha_efectiva,observaciones=observaciones,medio=medio,monto_anticipo=monto_anticipo,monto_remanente=monto_remanente,monto_reserva=monto_reserva,monto_no_aplicado=monto_no_aplicado,tasa_cambio=tasa_cambio)
 
 def _reservar_ncf_nota(*, factura, tipo, modalidad):
     """Reserva el NCF correcto; el diseño del documento no altera su tipo fiscal."""
@@ -161,8 +214,9 @@ def _reservar_ncf_nota(*, factura, tipo, modalidad):
         if modalidad == "GUBERNAMENTAL":
             raise ValidationError("La factura gubernamental debe tener un NCF original.")
         return None
-    electronico = factura.ncf.upper().startswith("E")
-    tipo_ncf = ("E34" if electronico else "B04") if tipo == "CREDITO" else ("E33" if electronico else "B03")
+    if factura.ncf.upper().startswith("E"):
+        raise ValidationError("El ajuste electrónico solo puede guardarse como borrador.")
+    tipo_ncf = "B04" if tipo == "CREDITO" else "B03"
     comprobante = ComprobanteFiscal.objects.select_for_update().filter(
         empresa=factura.empresa, tipo=tipo_ncf, usado=False,
         fecha_validez__gte=timezone.localdate(),
@@ -189,9 +243,12 @@ def _calcular_lineas_nota(factura, lineas):
 def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lineas=None,monto=None,ncf=""):
     if tipo not in {"CREDITO","DEBITO"} or modalidad not in {"COMERCIAL","GUBERNAMENTAL"}:raise ValidationError("Tipo o modalidad de nota inválido.")
     if not motivo or not motivo.strip():raise ValidationError("El motivo es obligatorio.")
-    f=FacturaVenta.objects.select_for_update(of=("self",)).select_related("cuenta_cobrar").get(pk=factura_id,empresa=context.empresa)
+    FacturaVenta.objects.only("pk").get(pk=factura_id,empresa=context.empresa)
+    c=CuentaPorCobrar.objects.select_for_update().get(factura_id=factura_id,empresa=context.empresa)
+    f=FacturaVenta.objects.select_for_update().get(pk=factura_id,empresa=context.empresa)
+    if f.ncf.upper().startswith("E") or (ncf or "").strip().upper().startswith(("E33", "E34")):
+        raise ValidationError("El ajuste electrónico solo puede guardarse como borrador.")
     if f.estado in {"BORRADOR","ANULADA"}:raise ValidationError("La factura no admite notas.")
-    c=f.cuenta_cobrar
     if f.estado=="CEDIDA_FACTORING" or CesionFactoring.objects.filter(cuenta=c).exclude(estado__in=["RECHAZADA","CANCELADA"]).exists():raise ValidationError("La factura tiene una cesión de factoring activa y no admite notas.")
     if lineas:
         calculadas,exento,gravado,impuesto,total=_calcular_lineas_nota(f,lineas)
@@ -215,10 +272,14 @@ def emitir_nota_venta(*,context,tipo,factura_id,motivo,modalidad="COMERCIAL",lin
     else:Detalle.objects.create(nota=n,descripcion=motivo,cantidad=1,precio_unitario=total,subtotal_exento=total,monto=total)
     anterior=c.saldo
     if tipo=="CREDITO":
-        c.saldo-=total;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";f.estado="NOTA_CREDITO_TOTAL" if c.saldo==0 else "NOTA_CREDITO_PARCIAL"
+        c.saldo-=total;c.estado="COBRADA" if c.saldo==0 else "PARCIAL";f.estado="NOTA_CREDITO_TOTAL" if c.saldo==0 else "NOTA_CREDITO_PARCIAL";cuenta_campos=["saldo","estado","actualizado_en"]
     else:
-        c.saldo+=total;c.monto_original+=total;c.estado="PENDIENTE" if anterior==0 else c.estado
-    c.save();f.save(update_fields=["estado"]);MovimientoCxC.objects.create(cuenta=c,tipo=f"NOTA_{tipo}",monto=total,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=n.numero)
+        c.saldo+=total;c.monto_original+=total;c.estado="PENDIENTE" if anterior==0 else c.estado;cuenta_campos=["saldo","monto_original","estado","actualizado_en"]
+    c.save(update_fields=cuenta_campos);f.save(update_fields=["estado","actualizado_en"]);MovimientoCxC.objects.create(cuenta=c,tipo=f"NOTA_{tipo}",monto=total,saldo_anterior=anterior,saldo_posterior=c.saldo,referencia=n.numero)
+    # Las notas tradicionales se archivan una vez, NO al consultar un histórico.
+    if ncf_final.startswith(("B03", "B04")) or not (ncf_final or f.ncf):
+        from comercial.application.note_archive import archivar_original
+        archivar_original(nota=n, empresa=context.empresa, tipo=tipo.lower())
     _audit(context,n,f"Nota de {tipo.lower()} emitida.");_emit(context,NotaCreditoEmitida if tipo=="CREDITO" else NotaDebitoEmitida,n,"emitida",{"monto":str(total)});return n
 
 def emitir_nota_credito(*,context,factura_id,monto,motivo,ncf="",modalidad="COMERCIAL",lineas=None):
@@ -226,9 +287,12 @@ def emitir_nota_credito(*,context,factura_id,monto,motivo,ncf="",modalidad="COME
 
 @transaction.atomic
 def avanzar_factoring(*,context,pk,estado,monto=0):
-    _perm(context,"gestionar_factoring_o2c");o=CesionFactoring.objects.select_for_update().get(pk=pk,empresa=context.empresa);permitidas={"SOLICITADA":"APROBADA","APROBADA":"CEDIDA","CEDIDA":"PAGADA"}
+    _perm(context,"gestionar_factoring_o2c");cuenta_id=CesionFactoring.objects.values_list("cuenta_id",flat=True).get(pk=pk,empresa=context.empresa);cuenta=CuentaPorCobrar.objects.select_for_update().get(pk=cuenta_id,empresa=context.empresa);o=CesionFactoring.objects.select_for_update().get(pk=pk,empresa=context.empresa);permitidas={"SOLICITADA":"APROBADA","APROBADA":"CEDIDA","CEDIDA":"PAGADA"}
     if permitidas.get(o.estado)!=estado:raise ValidationError("Transición de factoring inválida.")
-    anterior=o.estado;o.estado=estado;o.save();HistorialFactoring.objects.create(cesion=o,estado_anterior=anterior,estado_nuevo=estado,usuario=context.usuario)
+    anterior=o.estado;o.estado=estado;o.version_operativa+=1;o.save();HistorialFactoring.objects.create(cesion=o,estado_anterior=anterior,estado_nuevo=estado,usuario=context.usuario)
     if monto:MovimientoFactoring.objects.create(cesion=o,tipo=estado,monto=monto)
-    if estado=="CEDIDA":o.cuenta.estado="CEDIDA_FACTORING";o.cuenta.save();o.cuenta.factura.estado="CEDIDA_FACTORING";o.cuenta.factura.save()
+    if estado=="CEDIDA":
+        cuenta.estado="CEDIDA_FACTORING";cuenta.save(update_fields=["estado","actualizado_en"])
+        if cuenta.factura_id:
+            factura=FacturaVenta.objects.select_for_update().get(pk=cuenta.factura_id,empresa=context.empresa);factura.estado="CEDIDA_FACTORING";factura.save(update_fields=["estado","actualizado_en"])
     evento={"APROBADA":CesionFactoringAprobada,"CEDIDA":CesionFactoringCedida,"PAGADA":CesionFactoringPagada}[estado];_audit(context,o,f"Factoring {estado.lower()}.");_emit(context,evento,o,estado.lower());return o

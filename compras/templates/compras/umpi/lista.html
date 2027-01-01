@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block extra_head %}{{ block.super }}
+<style>
+.umpi-index .el-table-shell{overflow-x:auto;max-width:100%}
+@media(max-width:768px){
+ .umpi-index,.umpi-index .card{min-width:0;max-width:100%;contain:inline-size}
+ .umpi-index .el-table-shell{padding:0}
+ .umpi-index .el-table-shell.umpi-index-table :is(table,tbody,tr,td){box-sizing:border-box;max-width:none!important}
+ .umpi-index .el-table-shell :is(table,tbody,tr,td){display:block!important;width:100%!important;min-width:0!important}
+ .umpi-index .umpi-index-table table thead{display:none!important}
+ .umpi-index .umpi-index-table table tbody tr td[data-label]{display:flex!important;justify-content:space-between;gap:.6rem;overflow-wrap:anywhere;text-align:right}
+ .umpi-index .umpi-index-table table tbody tr td[data-label]::before{display:block!important;content:attr(data-label);text-align:left;font-weight:600}
+}
+</style>{% endblock %}
+{% block content %}
+<main class="app-page umpi-index">
+  <header class="topbar">
+    <div><h1>Aplicaciones de facturas de proveedores</h1><p>Propuestas y compensaciones a proveedores vinculadas a una cuenta por cobrar.</p></div>
+    {% if perms.contabilidad.aplicar_compensacion_p2p %}<a class="btn btn-primary" href="{% url 'compras:umpi_crear' %}">Nueva propuesta</a>{% endif %}
+  </header>
+  <form method="get" class="card ds-form"><label>Estado<select name="estado"><option value="">Todos</option>{% for value,label in pagina.object_list.model.ESTADOS %}<option value="{{ value }}"{% if estado == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button class="btn btn-light">Filtrar</button></form>
+  <section class="card"><div class="el-table-shell umpi-index-table" role="region" aria-label="Aplicaciones de facturas de proveedores" tabindex="0"><table><thead><tr><th>Referencia</th><th>Proveedor</th><th>CxC</th><th>Fecha</th><th>Propuesto</th><th>Aplicado</th><th>Estado</th><th>Acción</th></tr></thead><tbody>
+  {% for item in pagina %}<tr><td data-label="Referencia">{{ item.referencia }}</td><td data-label="Proveedor">{{ item.proveedor.razon_social }}</td><td data-label="CxC">{{ item.cuenta_cobrar.numero_documento }}</td><td data-label="Fecha">{{ item.fecha_documento|date:"d/m/Y" }}</td><td data-label="Propuesto">{{ item.total_propuesto|floatformat:2 }}</td><td data-label="Aplicado">{{ item.total_aplicado|floatformat:2 }}</td><td data-label="Estado">{{ item.get_estado_display }}</td><td data-label="Acción"><a href="{% url 'compras:umpi_detalle' item.pk %}">Ver detalle</a></td></tr>{% empty %}<tr><td colspan="8">No hay aplicaciones de proveedores registradas.</td></tr>{% endfor %}
+  </tbody></table></div></section>
+  {% include "components/pagination.html" with page=pagina %}
+</main>
+{% endblock %}

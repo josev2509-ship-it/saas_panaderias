@@ -14,7 +14,7 @@ from auditoria.services import registrar_evento
 from conduces.tenant_context import obtener_empresa_requerida
 from documentos.forms import DocumentoForm
 from documentos.models import Documento
-from documentos.services import crear_documento_asociado
+from documentos.services import crear_documento_asociado, documentos_visibles
 from nomina.models import DetalleNominaEmpleado,LiquidacionLaboral,Nomina,PrestamoEmpleado
 from .forms import CapacitacionForm,ContratoForm,DepartamentoForm,DescripcionPuestoForm,DisciplinaForm,EmpleadoForm,EntidadFinancieraForm,LicenciaForm,LugarTrabajoForm,ParticipacionForm,PuestoForm,SalidaForm,SolicitudDocumentoForm,VacacionForm
 from .models import AccionDisciplinaria,AusenciaEmpleado,Capacitacion,CentroTrabajo,ContratoEmpleado,Departamento,DescripcionPuesto,Empleado,EntidadFinancieraRRHH,HistorialLaboral,HoraExtra,IncidenciaAsistencia,LicenciaEmpleado,NovedadTSS,ParticipacionCapacitacion,Puesto,RegistroAsistencia,SaldoVacacion,SalidaEmpleado,SolicitudDocumentoRRHH,SolicitudVacacion
@@ -29,7 +29,7 @@ def _audit(r,obj,accion,descripcion,antes=None,nuevos=None):return registrar_eve
 def dashboard(request):
  e=_empresa(request);h=timezone.localdate();lim=h+timedelta(days=45);empleados=Empleado.objects.filter(empresa=e)
  ultima_nomina=Nomina.objects.filter(empresa=e).order_by("-periodo__hasta").first()
- return render(request,"rrhh/dashboard.html",{"activos":empleados.filter(estado="ACTIVO").count(),"nomina_actual":ultima_nomina,"ausencias_hoy":AusenciaEmpleado.objects.filter(empresa=e,fecha=h).count(),"prestamos_activos":PrestamoEmpleado.objects.filter(empresa=e,estado="ACTIVO",saldo__gt=0).count(),"ingresos":empleados.filter(fecha_ingreso__year=h.year,fecha_ingreso__month=h.month).count(),"salidas":SalidaEmpleado.objects.filter(empresa=e,fecha_salida__year=h.year,fecha_salida__month=h.month).count(),"vacaciones":SolicitudVacacion.objects.filter(empresa=e,desde__range=(h,lim)).count(),"contratos":ContratoEmpleado.objects.filter(empresa=e,fin__range=(h,lim)).select_related("empleado"),"documentos":Documento.objects.filter(empresa=e,fecha_vencimiento__range=(h,lim),estado="ACTIVO"),"licencias":empleados.filter(vence_licencia__range=(h,lim)),"incidencias":AccionDisciplinaria.objects.filter(empresa=e,estado="ABIERTA").count(),"cursos":Capacitacion.objects.filter(empresa=e,inicio__range=(h,lim)).count()})
+ return render(request,"rrhh/dashboard.html",{"activos":empleados.filter(estado="ACTIVO").count(),"nomina_actual":ultima_nomina,"ausencias_hoy":AusenciaEmpleado.objects.filter(empresa=e,fecha=h).count(),"prestamos_activos":PrestamoEmpleado.objects.filter(empresa=e,estado="ACTIVO",saldo__gt=0).count(),"ingresos":empleados.filter(fecha_ingreso__year=h.year,fecha_ingreso__month=h.month).count(),"salidas":SalidaEmpleado.objects.filter(empresa=e,fecha_salida__year=h.year,fecha_salida__month=h.month).count(),"vacaciones":SolicitudVacacion.objects.filter(empresa=e,desde__range=(h,lim)).count(),"contratos":ContratoEmpleado.objects.filter(empresa=e,fin__range=(h,lim)).select_related("empleado"),"documentos":documentos_visibles(request,e).filter(fecha_vencimiento__range=(h,lim),estado="ACTIVO"),"licencias":empleados.filter(vence_licencia__range=(h,lim)),"incidencias":AccionDisciplinaria.objects.filter(empresa=e,estado="ABIERTA").count(),"cursos":Capacitacion.objects.filter(empresa=e,inicio__range=(h,lim)).count()})
 
 @login_required
 @gestion_humana_requerida("rrhh.view_empleado")
@@ -70,7 +70,7 @@ def empleado_form(request,pk=None):
 def empleado_360(request,pk):
  emp=_empleado(request,pk);e=_empresa(request);h=timezone.localdate();inicio=h.replace(day=1);ct=ContentType.objects.get_for_model(Empleado);saldo=SaldoVacacion.objects.filter(empleado=emp).first()
  from nomina.models import PrestamoEmpleado
- return render(request,"rrhh/empleado_360.html",{"empleado":emp,"antiguedad_dias":(h-emp.fecha_ingreso).days,"saldo":saldo,"horas_extra":HoraExtra.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio).aggregate(v=Sum("horas"))["v"] or 0,"ausencias":AusenciaEmpleado.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio).count(),"tardanzas":RegistroAsistencia.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio,minutos_tardanza__gt=0).count(),"contratos":emp.contratos.order_by("-inicio"),"vacaciones":SolicitudVacacion.objects.filter(empresa=e,empleado=emp).order_by("-desde"),"licencias":LicenciaEmpleado.objects.filter(empresa=e,empleado=emp).order_by("-desde"),"ponches":RegistroAsistencia.objects.filter(empresa=e,empleado=emp).order_by("-fecha")[:30],"extras":HoraExtra.objects.filter(empresa=e,empleado=emp).order_by("-fecha"),"disciplinas":emp.acciones_disciplinarias.order_by("-fecha"),"cursos":emp.capacitaciones.select_related("capacitacion"),"documentos":Documento.objects.filter(empresa=e,content_type=ct,object_id=emp.pk),"prestamos":PrestamoEmpleado.objects.filter(empresa=e,empleado=emp).order_by("-fecha"),"prestaciones":LiquidacionLaboral.objects.filter(empresa=e,empleado=emp),"tss":NovedadTSS.objects.filter(empresa=e,empleado=emp),"historial":emp.historial.order_by("-fecha"),"auditoria":EventoAuditoria.objects.filter(empresa=e,content_type=ct,object_id=emp.pk)[:50],"nominas":DetalleNominaEmpleado.objects.filter(empleado=emp,nomina__empresa=e).select_related("nomina")[:24],"salida":SalidaEmpleado.objects.filter(empleado=emp).first()})
+ return render(request,"rrhh/empleado_360.html",{"empleado":emp,"antiguedad_dias":(h-emp.fecha_ingreso).days,"saldo":saldo,"horas_extra":HoraExtra.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio).aggregate(v=Sum("horas"))["v"] or 0,"ausencias":AusenciaEmpleado.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio).count(),"tardanzas":RegistroAsistencia.objects.filter(empresa=e,empleado=emp,fecha__gte=inicio,minutos_tardanza__gt=0).count(),"contratos":emp.contratos.order_by("-inicio"),"vacaciones":SolicitudVacacion.objects.filter(empresa=e,empleado=emp).order_by("-desde"),"licencias":LicenciaEmpleado.objects.filter(empresa=e,empleado=emp).order_by("-desde"),"ponches":RegistroAsistencia.objects.filter(empresa=e,empleado=emp).order_by("-fecha")[:30],"extras":HoraExtra.objects.filter(empresa=e,empleado=emp).order_by("-fecha"),"disciplinas":emp.acciones_disciplinarias.order_by("-fecha"),"cursos":emp.capacitaciones.select_related("capacitacion"),"documentos":documentos_visibles(request,e).filter(content_type=ct,object_id=emp.pk),"prestamos":PrestamoEmpleado.objects.filter(empresa=e,empleado=emp).order_by("-fecha"),"prestaciones":LiquidacionLaboral.objects.filter(empresa=e,empleado=emp),"tss":NovedadTSS.objects.filter(empresa=e,empleado=emp),"historial":emp.historial.order_by("-fecha"),"auditoria":EventoAuditoria.objects.filter(empresa=e,content_type=ct,object_id=emp.pk)[:50],"nominas":DetalleNominaEmpleado.objects.filter(empleado=emp,nomina__empresa=e).select_related("nomina")[:24],"salida":SalidaEmpleado.objects.filter(empleado=emp).first()})
 
 @login_required
 @gestion_humana_requerida("rrhh.view_empleado")
@@ -78,7 +78,7 @@ def reportes(request):return render(request,"rrhh/reportes.html")
 
 @login_required
 @gestion_humana_requerida("rrhh.view_departamento")
-def configuracion(request):return render(request,"rrhh/configuracion.html")
+def configuracion(request):return render(request,"rrhh/configuracion.html",{"puede_designar":tiene_autorizacion_gestion_humana(request,"rrhh.change_configuraciondocumentalgh")})
 
 @login_required
 @gestion_humana_requerida("rrhh.view_puesto")
@@ -145,15 +145,7 @@ def funcion_editar(request,pk):return _funcion_form(request,get_object_or_404(De
 def funcion_estado(request,pk):
  obj=get_object_or_404(DescripcionPuesto,pk=pk,empresa=_empresa(request));anterior=obj.activa;obj.activa=not obj.activa;obj.save(update_fields=["activa"]);_audit(request,obj,EventoAuditoria.Accion.CAMBIAR_ESTADO,"Estado de la descripción de puesto actualizado.",{"activa":anterior},{"activa":obj.activa});messages.success(request,"Estado de la descripción actualizado.");return redirect("rrhh:funciones")
 
-@login_required
-@gestion_humana_requerida("rrhh.view_empleado")
-def documentos_centro(request):
- e=_empresa(request);form=SolicitudDocumentoForm(request.POST or None,empresa=e)
- if request.method=="POST" and form.is_valid():
-  obj=form.save(commit=False);obj.empresa=e;obj.version=SolicitudDocumentoRRHH.objects.filter(empresa=e,empleado=obj.empleado,tipo=obj.tipo).count()+1;obj.numero=f"RRHH-{obj.tipo}-{obj.empleado.codigo}-V{obj.version:02d}";obj.snapshot={"empleado":str(obj.empleado),"puesto":obj.empleado.puesto.nombre,"departamento":obj.empleado.departamento.nombre,"lugar_trabajo":obj.empleado.centro.nombre,"entidad":obj.entidad_financiera.nombre if obj.entidad_financiera else "","destinatario":obj.destinatario,"pais":obj.pais_destino,"proposito":obj.proposito};obj.save();_audit(request,obj,EventoAuditoria.Accion.CREAR,"Solicitud documental RRHH creada.",nuevos=obj.snapshot);return redirect(f"{request.path}?solicitud={obj.pk}")
- solicitud=None
- if request.GET.get("solicitud"):solicitud=get_object_or_404(SolicitudDocumentoRRHH.objects.select_related("empleado","entidad_financiera"),pk=request.GET["solicitud"],empresa=e)
- return render(request,"rrhh/documentos.html",{"form":form,"solicitud":solicitud,"recientes":SolicitudDocumentoRRHH.objects.filter(empresa=e).select_related("empleado").order_by("-pk")[:12]})
+from .emision_gh import centro as documentos_centro, configurar as configurar_firma_gh
 
 MAPPING={"departamentos":(Departamento,DepartamentoForm),"lugares-trabajo":(CentroTrabajo,LugarTrabajoForm),"entidades-financieras":(EntidadFinancieraRRHH,EntidadFinancieraForm),"contratos":(ContratoEmpleado,ContratoForm),"funciones":(DescripcionPuesto,DescripcionPuestoForm),"vacaciones":(SolicitudVacacion,VacacionForm),"licencias":(LicenciaEmpleado,LicenciaForm),"amonestaciones":(AccionDisciplinaria,DisciplinaForm),"cursos":(Capacitacion,CapacitacionForm),"salidas":(SalidaEmpleado,SalidaForm)}
 @login_required

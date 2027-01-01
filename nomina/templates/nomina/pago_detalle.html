@@ -1,0 +1,46 @@
+{% extends "base.html" %}{% load humanize %}{% block content %}
+<section class="el-page" style="min-width:0;overflow-wrap:anywhere"><header class="el-page-header" style="flex-wrap:wrap"><div><nav class="el-breadcrumbs">Nómina / Pagos</nav><h1>Pago #{{ pago.pk }}</h1><p>{{ pago.obligacion.empleado }} · {{ pago.get_estado_display }}</p></div><div class="ds-actions" style="flex-wrap:wrap;max-width:100%;min-width:0">{% if pago.documento_id %}<a class="ds-btn ds-btn--secondary" target="_blank" href="{% url 'nomina:pago_documento' pago.pk %}">Ver comprobante</a><a class="ds-btn ds-btn--secondary" href="{% url 'nomina:pago_documento' pago.pk %}?download=1">Descargar</a>{% else %}<form method="post" action="{% url 'nomina:pago_generar_documento' pago.pk %}">{% csrf_token %}<button class="ds-btn ds-btn--secondary">Generar comprobante privado</button></form>{% endif %}</div></header>
+{% if pago.obligacion.snapshot.fiscal %}
+<article class="ds-card"><h2>Neto y retenciones · {{ pago.obligacion.snapshot.periodo_isr }}</h2>
+  <p>Retención documentada, no efectivo: RD$ {{ pago.obligacion.retencion_documentada|floatformat:2|intcomma }}. El comprobante conserva el neto realmente aplicado.</p>
+  {% if perms.nomina.view_evidenciafiscalnomina and perms.nomina.view_obligacionpagonomina %}
+  <a class="ds-btn ds-btn--secondary" href="{% url 'nomina:sustento' pago.obligacion.pk %}">Ver desglose</a>
+  {% endif %}
+</article>{% endif %}
+<div class="ds-kpi-grid"><article class="ds-kpi"><span>Importe</span><strong>RD$ {{ pago.monto|floatformat:2|intcomma }}</strong></article><article class="ds-kpi"><span>Fecha</span><strong>{{ pago.fecha }}</strong></article><article class="ds-kpi"><span>Método</span><strong>{{ pago.get_metodo_display }}</strong></article><article class="ds-kpi"><span>Movimiento</span><strong>#{{ pago.movimiento_tesoreria_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Asiento</span><strong>#{{ pago.asiento_pago_id|default:"—" }}</strong></article><article class="ds-kpi"><span>Conciliado</span><strong>{% if pago.movimiento_tesoreria.conciliado %}Sí{% else %}No{% endif %}</strong></article></div>
+<article class="ds-card"><h2>Historial inmutable</h2><div class="ds-enterprise-table-wrap"><table class="ds-enterprise-table"><thead><tr><th>Fecha</th><th>Evento</th><th>Usuario</th><th>Motivo</th></tr></thead><tbody>{% for item in pago.historial.all %}<tr><td>{{ item.fecha }}</td><td>{{ item.evento }}</td><td>{{ item.usuario }}</td><td>{{ item.motivo|default:"—" }}</td></tr>{% empty %}<tr><td colspan="4">Sin eventos.</td></tr>{% endfor %}</tbody></table></div></article>
+{% if conciliacion_form %}<article class="ds-card"><h2>Conciliar con extracto</h2><form method="post" action="{% url 'nomina:pago_conciliar' pago.pk %}">{% csrf_token %}{{ conciliacion_form.as_p }}<button class="ds-btn">Conciliar</button></form></article>{% endif %}
+{% if control.cortes %}
+<section class="ds-card">
+  <h2>Regalía · cobertura por fecha contable</h2>
+  <p>Aprobación: {{ pago.obligacion.regalia.aprobado_en|date:"d/m/Y H:i" }} · Registro del reconocimiento: {{ pago.obligacion.reconocida_en|date:"d/m/Y H:i" }}.</p>
+  <p>Registro del pago: {{ pago.registrado_en|date:"d/m/Y H:i" }} · Fecha efectiva: {{ pago.fecha|date:"d/m/Y" }} · Tesorería: {{ pago.movimiento_tesoreria.fecha|date:"d/m/Y" }}.</p>
+  {% if cronologia %}<p>Diario #{{ pago.asiento_pago_id }} · Fecha del extracto: {{ cronologia.extracto|date:"d/m/Y"|default:"Sin confirmar" }} (no implica fecha valor).
+    {% if pago.movimiento_reverso_id %}Retorno en Tesorería: {{ pago.movimiento_reverso.fecha|date:"d/m/Y" }} · Contrapartida #{{ pago.asiento_reverso_id }}: {{ cronologia.retorno|date:"d/m/Y" }}.{% endif %}
+    {{ cronologia.aviso }}</p>{% endif %}
+  <div style="overflow-x:auto"><table class="table"><thead><tr><th>Fecha</th><th>Pasivo acumulado</th><th>Aplicado neto</th><th>Saldo</th></tr></thead>
+  <tbody>{% for row in control.cortes %}<tr><td>{{ row.fecha|date:"d/m/Y" }}</td><td>{{ row.reconocido|floatformat:2|intcomma }}</td><td>{{ row.aplicado|floatformat:2|intcomma }}</td><td>{{ row.saldo|floatformat:2|intcomma }}</td></tr>{% endfor %}</tbody></table></div>
+  <p>Reconstrucción según el diario. Los saldos negativos requieren revisión documentada, no otro egreso ni un anticipo automático.</p>
+</section>
+{% endif %}
+<article class="ds-card"><h2>Control interno de la obligación</h2>
+<p>Reconocido: {{ control.importe_reconocido|floatformat:2|intcomma }} · Reversado: {{ pago.obligacion.importe_reversado|floatformat:2|intcomma }}.</p>
+<p>Pagos efectivos: {{ control.pagos_efectivos }} · Saldo: {{ control.saldo|floatformat:2|intcomma }}. No sustituye la conciliación bancaria.</p>
+{% if control.cuadra %}<p>Importes y vínculos verificados.</p>{% else %}
+<ul>{% for incidencia in control.incidencias %}<li>{{ incidencia }}</li>{% endfor %}</ul>{% endif %}</article>
+{% if linea_conciliada %}
+<article class="ds-card"><h2>Deshacer conciliación</h2>
+<p>Línea #{{ linea_conciliada.pk }} · {{ linea_conciliada.fecha }}. Esta acción no devuelve dinero ni anula el pago.</p>
+<form method="post" action="{% url 'nomina:pago_desconciliar' pago.pk %}">{% csrf_token %}
+<input type="hidden" name="linea_extracto" value="{{ linea_conciliada.pk }}">
+<label for="motivo-desconciliar">Motivo</label>
+<textarea required minlength="5" name="motivo" id="motivo-desconciliar" class="form-control" rows="2"></textarea>
+<button class="ds-btn ds-btn--secondary">Deshacer conciliación</button></form></article>
+{% endif %}
+{% if pago.estado == 'EFECTIVO' and perms.nomina.revertir_pago_nomina %}
+<article class="ds-card"><h2>Reversión compensatoria</h2>
+{% if pago.movimiento_tesoreria.conciliado %}<p class="ds-help">Deshaga primero la conciliación bancaria.</p>
+{% else %}<p class="ds-help">El original se conserva. La reversión interna no confirma un reintegro bancario.</p>
+<form method="post" action="{% url 'nomina:pago_revertir' pago.pk %}">{% csrf_token %}{{ reversion_form.as_p }}<button class="ds-btn ds-btn--danger">Revertir pago</button></form>{% endif %}</article>
+{% endif %}</section>
+{% endblock %}

@@ -1,4 +1,6 @@
 from decimal import Decimal
+from django.core.exceptions import ValidationError
+from django.shortcuts import get_object_or_404
 
 from django.contrib.auth.decorators import login_required, permission_required
 from django.http import HttpResponse, JsonResponse
@@ -61,8 +63,16 @@ def cobro_revertir(request, pk): return _ok(revertir_cobro_integral(context=_con
 
 @financial_action("comercial.add_cesionfactoring")
 def factoring_solicitar(request):
-    context = _context(request); cuenta = CuentaPorCobrar.objects.get(pk=request.POST["cuenta_id"], empresa=context.empresa)
-    return _ok(solicitar_factoring(context=context, cuenta_id=cuenta.pk, factor=request.POST["factor"], porcentaje=Decimal(request.POST["porcentaje"]), monto=request.POST.get("monto")))
+    context = _context(request)
+    cuenta = get_object_or_404(CuentaPorCobrar, pk=request.POST["cuenta_id"], empresa=context.empresa)
+    try:
+        return _ok(solicitar_factoring(
+            context=context, cuenta_id=cuenta.pk, factor=request.POST.get("factor", ""),
+            entidad_factor_id=request.POST.get("entidad_factor"),
+            porcentaje=Decimal(request.POST["porcentaje"]), monto=request.POST.get("monto"),
+        ))
+    except ValidationError as exc:
+        return JsonResponse({"errores": exc.messages}, status=400)
 
 @financial_action("comercial.change_cesionfactoring")
 def factoring_desembolsar(request, pk): return _ok(desembolsar_factoring(context=_context(request), cesion_id=pk, cuenta_bancaria_id=request.POST["cuenta_bancaria_id"], comision=request.POST.get("comision", 0), costo_financiero=request.POST.get("costo_financiero", 0), retencion=request.POST.get("retencion", 0), referencia=request.POST.get("referencia", "")))

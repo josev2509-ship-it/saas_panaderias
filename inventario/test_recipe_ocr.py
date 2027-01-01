@@ -242,17 +242,33 @@ class RecipeOCRTests(SimpleTestCase):
         ]
         for r, fila in enumerate(filas):
             for c, valor in enumerate(fila): celdas.append({"rowIndex": r, "columnIndex": c, "content": valor})
-        respuestas = iter([
-            (202, {"Operation-Location": "https://result"}, {}),
-            (200, {}, {"status": "succeeded", "analyzeResult": {
-                "content": "PRODUCTO: Muffin de Zanahoria\nCODIGO: MZ-01\nREVISION: 02PAGINA: 1/1",
-                "tables": [{"cells": celdas}],
-            }}),
-        ])
+        def respuestas_tabla():
+            return (202, {"Operation-Location": "https://result"}, {}), (200, {}, {
+                "status": "succeeded", "analyzeResult": {
+                    "content": "PRODUCTO: Muffin de Zanahoria\nCODIGO: MZ-01\nREVISION: 02PAGINA: 1/1",
+                    "tables": [{"cells": celdas}],
+                },
+            })
+
+        respuestas = iter(respuestas_tabla())
         proveedor = AzureDocumentIntelligenceProvider("https://azure.example", "secret", transport=lambda *args: next(respuestas), poll_interval=0)
         texto = proveedor.extract_text(SimpleUploadedFile("muffin.jpg", b"imagen"))
         formula = RecipeDocumentParser().parse_text(texto).formulas[0]
         self.assertEqual(formula.nombre, "Muffin de Zanahoria")
+        # La tabla recortada del OCR declara 346.38 lb pero sus tres filas
+        # suman 210. No debe habilitar una base ni inferir el rendimiento.
+        self.assertIsNone(formula.columna_base)
+        self.assertIsNone(formula.rendimiento_base)
+        self.assertTrue(any("Total oficial" in aviso for aviso in formula.advertencias))
+
+        # Misma extracción simulada con las seis sumas oficiales coherentes.
+        totales = ["210 lb", "168 lb", "126 lb", "84 lb", "42 lb", "21 lb"]
+        for celda in celdas:
+            if celda["rowIndex"] == 3 and celda["columnIndex"]:
+                celda["content"] = totales[celda["columnIndex"] - 1]
+        respuestas = iter(respuestas_tabla())
+        texto = proveedor.extract_text(SimpleUploadedFile("muffin.jpg", b"imagen"))
+        formula = RecipeDocumentParser().parse_text(texto).formulas[0]
         self.assertEqual(formula.columna_base, 0)
         self.assertEqual([i.nombre for i in formula.ingredientes], ["Harina de trigo suave", "Zanahoria", "Azúcar crema"])
         self.assertEqual(str(formula.rendimiento_base), "2519")

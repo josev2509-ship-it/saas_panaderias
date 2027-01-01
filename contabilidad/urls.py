@@ -1,9 +1,13 @@
 from django.urls import path
-from . import views
+from . import views, libros
 
 app_name = "contabilidad"
 
 urlpatterns = [
+    path("libros/diario/", libros.libro, {"tipo":"diario"}, name="diario"),
+    path("libros/mayor/", libros.libro, {"tipo":"mayor"}, name="mayor"),
+    path("libros/balanza/", libros.libro, {"tipo":"balanza"}, name="balanza"),
+    path("libros/asiento/<int:pk>/", libros.detalle_asiento, name="asiento_detalle"),
     path("enterprise/",views.dashboard_enterprise,name="dashboard_enterprise"),
 
     path(

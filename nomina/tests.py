@@ -33,12 +33,21 @@ class PayrollRDEngineTests(TestCase):
     def setUp(self):
         self.client.force_login(self.user)
 
-    def employee(self, code, salary, start=date(2022, 1, 1)):
-        return Empleado.objects.create(empresa=self.company, codigo=code, nombres="Persona", apellidos=code, identificacion=f"ID-{code}", puesto=self.position, departamento=self.department, centro=self.center, fecha_ingreso=start, salario=Decimal(salary), estado="ACTIVO")
+    def employee(self, code, salary, start=date(2022, 1, 1), *, payment_frequency="MENSUAL"):
+        return Empleado.objects.create(empresa=self.company, codigo=code, nombres="Persona", apellidos=code, identificacion=f"ID-{code}", puesto=self.position, departamento=self.department, centro=self.center, fecha_ingreso=start, salario=Decimal(salary), frecuencia_salario="MENSUAL", frecuencia_pago=payment_frequency, estado="ACTIVO")
 
     def period(self, periodicity="MENSUAL", start=date(2026, 8, 1), end=date(2026, 8, 31)):
         kind = TipoNomina.objects.create(empresa=self.company, nombre=f"{periodicity}-{TipoNomina.objects.count()}", periodicidad=periodicity)
-        return PeriodoNomina.objects.create(empresa=self.company, tipo=kind, desde=start, hasta=end)
+        values = {"empresa": self.company, "tipo": kind, "desde": start, "hasta": end}
+        if periodicity == "QUINCENAL":
+            values.update(
+                ciclo=start.replace(day=1),
+                quincena=1 if start.day == 1 else 2,
+                corte_novedades=end,
+                fecha_pago_prevista=end,
+                calendario_version="PRUEBA-1-15-16-FIN",
+            )
+        return PeriodoNomina.objects.create(**values)
 
     def test_official_isr_brackets_2026(self):
         brackets = ensure_legal_parameters(self.company, date(2026, 8, 31)).escala_isr
@@ -89,7 +98,7 @@ class PayrollRDEngineTests(TestCase):
         self.assertEqual(extra.estado, "APLICADA")
 
     def test_monthly_and_biweekly_are_consistent(self):
-        employee = self.employee("FREQ", "60000")
+        employee = self.employee("FREQ", "60000", payment_frequency="QUINCENAL")
         monthly = process_payroll(empresa=self.company, periodo=self.period())
         monthly_detail = monthly.detalles.get(empleado=employee)
         biweekly = process_payroll(empresa=self.company, periodo=self.period("QUINCENAL", date(2026, 9, 1), date(2026, 9, 15)))
@@ -100,7 +109,7 @@ class PayrollRDEngineTests(TestCase):
         self.assertEqual(biweekly_detail.isr, money(monthly_detail.isr / 2))
 
     def test_salary_frequency_has_one_canonical_conversion_service(self):
-        employee = self.employee("BASE-FREQ", "50000")
+        employee = self.employee("BASE-FREQ", "50000", payment_frequency="QUINCENAL")
         biweekly = self.period("QUINCENAL", date(2026, 10, 1), date(2026, 10, 15))
         self.assertEqual(salario_ordinario_periodo(employee, biweekly), Decimal("25000.00"))
         employee.frecuencia_salario, employee.salario = "QUINCENAL", Decimal("25000")
@@ -108,7 +117,7 @@ class PayrollRDEngineTests(TestCase):
         self.assertEqual(salario_ordinario_periodo(employee, biweekly), Decimal("25000.00"))
 
     def test_payroll_context_panels_keep_selected_payroll(self):
-        employee = self.employee("CTX", "50000")
+        employee = self.employee("CTX", "50000", payment_frequency="QUINCENAL")
         payroll = process_payroll(empresa=self.company, periodo=self.period("QUINCENAL", date(2026, 11, 1), date(2026, 11, 15)))
         for section in ("ingresos", "descuentos", "prestamos", "aportes", "volantes", "documentos"):
             response = self.client.get(reverse("nomina:panel", args=[payroll.pk, section]))

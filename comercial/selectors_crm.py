@@ -16,5 +16,25 @@ def agenda(empresa,desde,hasta,responsable=None):
     qs=actividades(empresa).filter(fecha_inicio__date__range=(desde,hasta));return qs.filter(responsable=responsable) if responsable else qs
 def pipeline(empresa):return oportunidades(empresa).values("etapa","moneda_id").annotate(cantidad=Count("id"),monto=Sum("monto_estimado"),ponderado=Sum("monto_ponderado"),promedio=Avg("probabilidad")).order_by("etapa","moneda_id")
 def resumen_crm(empresa):
-    p=prospectos(empresa);o=oportunidades(empresa);a=actividades(empresa);convertidos=p.filter(estado="CONVERTIDO").count();total=p.count()
-    return {"prospectos":total,"nuevos":p.filter(estado="NUEVO").count(),"contactados":p.filter(estado="CONTACTADO").count(),"calificados":p.filter(estado="CALIFICADO").count(),"convertidos":convertidos,"tasa_conversion":round(convertidos*100/total,2) if total else 0,"oportunidades_abiertas":o.exclude(etapa__in=["GANADA","PERDIDA","CANCELADA"]).count(),"ganadas":o.filter(etapa="GANADA").count(),"perdidas":o.filter(etapa="PERDIDA").count(),"actividades_pendientes":a.filter(estado__in=["PENDIENTE","EN_PROGRESO"]).count(),"actividades_vencidas":actividades_vencidas(empresa).count()}
+    # Agregar cada origen por separado evita multiplicar filas por sus relaciones.
+    estados = Prospecto.Estado
+    resumen = prospectos(empresa).aggregate(
+        prospectos=Count("pk"),
+        nuevos=Count("pk", filter=Q(estado=estados.NUEVO)),
+        contactados=Count("pk", filter=Q(estado=estados.CONTACTADO)),
+        calificados=Count("pk", filter=Q(estado=estados.CALIFICADO)),
+        convertidos=Count("pk", filter=Q(estado=estados.CONVERTIDO)),
+    )
+    total = resumen["prospectos"]
+    resumen["tasa_conversion"] = round(resumen["convertidos"] * 100 / total, 2) if total else 0
+
+    etapas = OportunidadComercial.Etapa
+    cerradas = (etapas.GANADA, etapas.PERDIDA, etapas.CANCELADA)
+    resumen.update(oportunidades(empresa).aggregate(
+        oportunidades_abiertas=Count("pk", filter=~Q(etapa__in=cerradas)),
+        ganadas=Count("pk", filter=Q(etapa=etapas.GANADA)),
+        perdidas=Count("pk", filter=Q(etapa=etapas.PERDIDA)),
+    ))
+    resumen["actividades_pendientes"] = actividades_pendientes(empresa).count()
+    resumen["actividades_vencidas"] = actividades_vencidas(empresa).count()
+    return resumen

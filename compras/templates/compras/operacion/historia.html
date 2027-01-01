@@ -1,0 +1,15 @@
+{% load humanize %}<section><h2>Aplicaciones y compensaciones</h2>
+{% for x in compensaciones %}<div class="p8-row"><div>Compensación {{ x.numero }}<small>{{ x.creado_en|date:"d/m/Y H:i" }} · {{ x.estado }}</small></div><strong>{{ x.moneda.moneda.codigo }} {{ x.monto|floatformat:2|intcomma }}</strong></div>{% empty %}{% if not umpi %}<p>Sin compensaciones registradas.</p>{% endif %}{% endfor %}
+<h3>Aplicaciones de proveedores · últimas 12 líneas</h3>
+{% if empresa.modulo_compras %}<div class="p8-actions">
+<a href="{% url 'compras:umpi_lista' %}{% if proveedor_umpi %}?proveedor={{ proveedor_umpi }}{% endif %}">Historial de aplicaciones de proveedores</a>
+{% if perms.contabilidad.aplicar_compensacion_p2p %}<a href="{% url 'compras:umpi_crear' %}{% if proveedor_umpi %}?proveedor={{ proveedor_umpi }}{% endif %}">Preparar propuesta</a>{% endif %}
+</div>{% endif %}
+<p>La propuesta no descuenta deuda. Lo aplicado forma parte de las compensaciones; no se resta de nuevo. Con factoring activo la aplicación queda bloqueada mientras no exista tratamiento del tercero.</p>
+{% for l in umpi %}
+{% url 'compras:umpi_detalle' l.aplicacion_id as expediente %}
+<div class="p8-row"><span>{% if empresa.modulo_compras and expediente %}<a href="{{ expediente }}">Lote {{ l.aplicacion.referencia }}</a>{% else %}Lote {{ l.aplicacion.referencia }}{% endif %}
+ · CxC #{{ l.aplicacion.cuenta_cobrar_id }} · {{ l.cuenta_pagar.factura.numero }} · {{ l.estado }}
+<small>Propuesto {{ l.monto_propuesto|floatformat:2 }} · {% if l.aplicada_en %}Aplicado {{ l.monto_propuesto|floatformat:2 }}{% else %}Sin aplicación{% endif %}{% if l.reversada_en %} · Revertido {{ l.monto_propuesto|floatformat:2 }}{% endif %}</small></span>
+<span>{{ l.cuenta_pagar.moneda.moneda.codigo }} · Saldo actual {{ l.cuenta_pagar.saldo|floatformat:2 }}</span></div>
+{% empty %}<p>Sin aplicaciones de proveedores.</p>{% endfor %}</section>

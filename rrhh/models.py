@@ -43,13 +43,23 @@ class ContratoEmpleado(Base):
  def save(self,*args,**kwargs):
   if self.pk:
    anterior=type(self).objects.filter(pk=self.pk).first()
-   if anterior and anterior.firmado and any(getattr(anterior,campo)!=getattr(self,campo) for campo in ("tipo","inicio","fin","salario","puesto_id","jornada","objeto","lugar_prestacion","motivo_temporal","anexos")):raise ValueError("Un contrato firmado es inmutable; registre una adenda o nueva versión.")
+   if anterior and anterior.firmado and any(getattr(anterior,f.attname)!=getattr(self,f.attname) for f in self._meta.concrete_fields):raise ValueError("Un contrato firmado es inmutable; registre una adenda o nueva versión.")
   if not self.numero and self.empleado_id:self.numero=f"CTR-{self.empleado.codigo}-{self.version:02d}"
   super().save(*args,**kwargs)
 
 class SolicitudDocumentoRRHH(Base):
- TIPOS=(("LABORAL","Certificación laboral"),("BANCARIA","Carta bancaria"),("CONSULAR","Carta consular"),("CONTRATO","Contrato"),("TEMPORAL","Contrato temporal"),("ANEXO","Anexo de funciones"),("EXPEDIENTE","Expediente del empleado"))
+ TIPOS=(("LABORAL","Certificación laboral"),("BANCARIA","Carta bancaria"),("CONSULAR","Carta consular"),("CONTRATO","Contrato por tiempo indefinido (fijo)"),("TEMPORAL","Contrato por cierto tiempo (temporal)"),("ANEXO","Anexo de funciones"),("EXPEDIENTE","Expediente del empleado"),("LIQUIDACION","Carta de cálculo o liquidación"),("REGALIA","Salario de Navidad"), ("CAPACITACION", "Constancia de capacitación"), ("VACACIONES", "Constancia de vacaciones aprobadas"), ("LICENCIA", "Constancia de permiso o licencia aprobado"))
+ contrato=models.ForeignKey(ContratoEmpleado,null=True,blank=True,on_delete=models.PROTECT)
+ preparacion=models.JSONField(default=dict,blank=True,editable=False)
+ documento=models.OneToOneField("documentos.Documento",null=True,blank=True,on_delete=models.PROTECT,related_name="emision_gh",editable=False)
+ emitido_por=models.ForeignKey(settings.AUTH_USER_MODEL,null=True,blank=True,on_delete=models.PROTECT,editable=False)
+ emitido_en=models.DateTimeField(null=True,blank=True,editable=False)
  empleado=models.ForeignKey(Empleado,on_delete=models.PROTECT,related_name="solicitudes_documentos");tipo=models.CharField(max_length=20,choices=TIPOS);entidad_financiera=models.ForeignKey(EntidadFinancieraRRHH,on_delete=models.PROTECT,null=True,blank=True);destinatario=models.CharField(max_length=180,blank=True);pais_destino=models.CharField(max_length=100,blank=True);proposito=models.CharField(max_length=180,blank=True);numero=models.CharField(max_length=50,blank=True);version=models.PositiveIntegerField(default=1);snapshot=models.JSONField(default=dict);estado=models.CharField(max_length=20,default="BORRADOR")
+ def save(self,*args,**kwargs):
+  if self.pk and type(self).objects.filter(pk=self.pk,documento__isnull=False).exists():
+   from django.core.exceptions import ValidationError
+   raise ValidationError("La versión emitida no es editable. Prepare una nueva solicitud.")
+  super().save(*args,**kwargs)
  def __str__(self):return f"{self.get_tipo_display()} · {self.empleado}"
 class DependienteEmpleado(models.Model):empleado=models.ForeignKey(Empleado,on_delete=models.CASCADE,related_name="dependientes");nombre=models.CharField(max_length=150);parentesco=models.CharField(max_length=30);fecha_nacimiento=models.DateField(null=True)
 class HistorialLaboral(models.Model):empleado=models.ForeignKey(Empleado,on_delete=models.CASCADE,related_name="historial");accion=models.CharField(max_length=40);snapshot=models.JSONField(default=dict);fecha=models.DateTimeField(auto_now_add=True)
@@ -86,3 +96,18 @@ class NovedadTSS(Base):
 
 class ReingresoEmpleado(Base):
  empleado=models.ForeignKey(Empleado,on_delete=models.PROTECT,related_name="reingresos");fecha_reingreso=models.DateField();puesto=models.ForeignKey(Puesto,on_delete=models.PROTECT);departamento=models.ForeignKey(Departamento,on_delete=models.PROTECT);centro=models.ForeignKey(CentroTrabajo,on_delete=models.PROTECT);salario=models.DecimalField(max_digits=18,decimal_places=2);tipo_contrato=models.CharField(max_length=30);observaciones=models.TextField(blank=True)
+
+
+class ConfiguracionDocumentalGH(models.Model):
+    empresa = models.OneToOneField("conduces.Empresa", on_delete=models.CASCADE)
+    encargado = models.ForeignKey(Empleado, on_delete=models.PROTECT, null=True, blank=True)
+    cargo = models.CharField("Cargo del encargado de Gestión Humana", max_length=120, blank=True)
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.encargado_id and not Empleado.objects.filter(
+            pk=self.encargado_id, empresa_id=self.empresa_id, estado="ACTIVO"
+        ).exists():
+            raise ValidationError({"encargado": "El encargado debe estar activo en esta empresa."})
+        if self.encargado_id and not self.cargo.strip():
+            raise ValidationError({"cargo": "Indique el cargo documental del encargado."})

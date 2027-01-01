@@ -148,6 +148,23 @@ def contabilizar(*, context, origen_tipo, origen_id, concepto, lineas, fecha=Non
     return asiento
 
 
+def _codigo_credito(regla, origen):
+    """Seleccionar el activo del egreso, no el medio indicado en un formulario."""
+    config = regla.configuracion
+    if regla.evento not in {"PAGO_NOMINA", "PAGO_REGALIA"} or "credito_por_medio" not in config:
+        return config["credito"]
+
+    opciones = config["credito_por_medio"]
+    caja, banco = bool(origen.caja_id), bool(origen.cuenta_id)
+    if caja == banco or not isinstance(opciones, dict):
+        raise ConfiguracionContableError("Debe existir un único origen de fondos y un mapa de créditos.")
+    medio = "CAJA" if caja else "BANCO"
+    codigo = opciones.get(medio)
+    if not isinstance(codigo, str) or not codigo.strip():
+        raise ConfiguracionContableError(f"Falta la cuenta de {medio} en {regla.evento}.")
+    return codigo.strip()
+
+
 def _regla(context, evento, obj, monto, concepto, *, simular=False):
     _validar_origen(context, obj)
     reglas = ReglaContabilizacion.objects.filter(empresa=context.empresa, evento=evento, activa=True).order_by("-version")
@@ -160,7 +177,7 @@ def _regla(context, evento, obj, monto, concepto, *, simular=False):
     regla = candidatas[0]
     try:
         debito = CuentaContable.objects.get(empresa=context.empresa, codigo=regla.configuracion["debito"], activa=True)
-        credito = CuentaContable.objects.get(empresa=context.empresa, codigo=regla.configuracion["credito"], activa=True)
+        credito = CuentaContable.objects.get(empresa=context.empresa, codigo=_codigo_credito(regla, obj), activa=True)
     except (KeyError, CuentaContable.DoesNotExist) as exc:
         raise ConfiguracionContableError(f"Configuración contable incompleta para {evento}.") from exc
     dimensiones = getattr(obj, "dimensiones", {}) or {}
@@ -212,7 +229,11 @@ def contabilizar_consumo_produccion(*, context, consumo, simular=False): return 
 def contabilizar_entrada_producto_terminado(*, context, entrada, simular=False): return _regla(context, "ENTRADA_PRODUCTO_TERMINADO", entrada, _monto(entrada, "valor_total", "monto"), f"Entrada terminada {entrada.pk}", simular=simular)
 def contabilizar_cierre_orden_produccion(*, context, orden, simular=False): return _regla(context, "CIERRE_ORDEN_PRODUCCION", orden, _monto(orden, "costo_real", "costo_total"), f"Cierre producción {orden.pk}", simular=simular)
 def contabilizar_nomina(*, context, nomina, simular=False): return _regla(context, "NOMINA", nomina, nomina.total_neto, f"Nómina {nomina.numero}", simular=simular)
-def contabilizar_pago_nomina(*, context, pago, simular=False): return _regla(context, "PAGO_NOMINA", pago, _monto(pago, "monto", "total_neto"), f"Pago nómina {pago.pk}", simular=simular)
+def contabilizar_pago_nomina(*, context, pago, simular=False):
+    regalia = getattr(getattr(pago, "obligacion", None), "origen_tipo", None) == "REGALIA"
+    evento = "PAGO_REGALIA" if regalia else "PAGO_NOMINA"
+    concepto = "Pago regalía" if regalia else "Pago nómina"
+    return _regla(context, evento, pago, _monto(pago, "monto", "total_neto"), f"{concepto} {pago.pk}", simular=simular)
 def contabilizar_prestaciones(*, context, prestacion, simular=False): return _regla(context, "PRESTACIONES", prestacion, prestacion.monto, f"Prestación {prestacion.pk}", simular=simular)
 def contabilizar_liquidacion(*, context, liquidacion, simular=False): return _regla(context, "LIQUIDACION", liquidacion, liquidacion.total, f"Liquidación {liquidacion.pk}", simular=simular)
 def contabilizar_alta_activo(*, context, activo, simular=False): return _regla(context, "ALTA_ACTIVO", activo, activo.costo, f"Alta {activo.codigo}", simular=simular)
@@ -224,7 +245,8 @@ def contabilizar_ajuste_manual(*, context, concepto, lineas, referencia, simular
 
 
 def balanza(*, empresa, periodo):
-    return list(LineaAsientoContable.objects.filter(asiento__empresa=empresa, asiento__periodo=periodo, asiento__estado="CONTABILIZADO").values("cuenta__codigo", "cuenta__nombre").annotate(debito=Sum("debito"), credito=Sum("credito")))
+    from .reportes import movimientos_de_libro
+    return list(LineaAsientoContable.objects.filter(movimientos_de_libro(empresa, "asiento__"), asiento__empresa=empresa, asiento__periodo=periodo, cuenta__empresa=empresa, cuenta__plan__empresa=empresa).values("cuenta__codigo", "cuenta__nombre").annotate(debito=Sum("debito"), credito=Sum("credito")))
 
 def revertir_documento(*,context,origen_tipo,origen_id,motivo):
     from .services import revertir_asiento

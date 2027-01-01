@@ -263,3 +263,25 @@ class InventarioAvanzadoSprintTest(TestCase):
         self.assertEqual(self.pt.stock_actual, 0)
         self.assertTrue(MovimientoInventario.objects.filter(pk=consumo.movimiento_id).exists())
         self.assertTrue(MovimientoInventario.objects.filter(pk=lote_produccion.movimiento_entrada_id).exists())
+
+    def test_kardex_de_lectura_y_apertura_real(self):
+        from django.urls import reverse
+        from .engine import calcular_saldo_desde_movimientos
+
+        self.client.force_login(self.usuario)
+        mov = aplicar_movimiento(
+            empresa=self.empresa, producto=self.mp, lote=self.lote1,
+            tipo="consumo_produccion", cantidad=2,
+        )
+        url = reverse("inventario:kardex_producto", args=[self.mp.pk])
+        antes = MovimientoInventario.objects.count()
+        self.assertContains(self.client.get(reverse("inventario:movimientos"), {"q":"Harina"}), url)
+        result = self.client.get(url)
+        self.assertEqual(result.context["apertura"], 20)
+        self.assertEqual(result.context["filas"][0]["salida"], 2)
+        self.assertEqual(result.context["filas"][0]["balance"], 18)
+        self.assertEqual(calcular_saldo_desde_movimientos(self.mp), 18)
+        self.assertEqual(MovimientoInventario.objects.count(), antes)
+        self.mp.refresh_from_db()
+        self.assertEqual(self.mp.stock_actual, 18)
+        self.assertEqual(mov.saldo_posterior, 18)

@@ -24,67 +24,29 @@ def decimal_cero(valor):
 
 @login_required
 def dashboard_enterprise(request):
-    from conduces.services import obtener_empresa_usuario
-    from contabilidad.models import AsientoContable,CuentaPorPagarEnterprise
-    from tesoreria.models import CuentaBancariaEmpresa
-    from presupuesto.models import Presupuesto as PresupuestoEnterprise
-    from rrhh.models import Empleado
-    from nomina.models import Nomina
-    from activos.models import ActivoFijo
-    from mantenimiento.models import OrdenMantenimiento
-    e=obtener_empresa_usuario(request)
-    kpis={"asientos":AsientoContable.objects.filter(empresa=e).count(),"cxp":CuentaPorPagarEnterprise.objects.filter(empresa=e).aggregate(v=Sum("saldo"))["v"] or 0,"bancos":CuentaBancariaEmpresa.objects.filter(empresa=e).aggregate(v=Sum("saldo"))["v"] or 0,"presupuestos":PresupuestoEnterprise.objects.filter(empresa=e,estado="ACTIVO").count(),"empleados":Empleado.objects.filter(empresa=e,estado="ACTIVO").count(),"nominas":Nomina.objects.filter(empresa=e).count(),"activos":ActivoFijo.objects.filter(empresa=e,estado="ACTIVO").count(),"mantenimientos":OrdenMantenimiento.objects.filter(empresa=e).exclude(estado__in=["COMPLETADA","CANCELADA"]).count()}
-    return render(request,"contabilidad/dashboard_enterprise.html",{"empresa":e,"kpis":kpis})
+    from .libros import empresa_libros
+    from .models import AsientoContable, PeriodoContable, DiarioContable, CuentaContable
+    from catalogos.models import MonedaEmpresa
+
+    empresa = empresa_libros(request)
+    kpis = {
+        "asientos": AsientoContable.objects.filter(empresa=empresa, estado="CONTABILIZADO").count(),
+        "periodos": PeriodoContable.objects.filter(empresa=empresa, estado="ABIERTO").count(),
+        "diarios": DiarioContable.objects.filter(empresa=empresa, activo=True).count(),
+        "cuentas": CuentaContable.objects.filter(
+            empresa=empresa, plan__empresa=empresa, activa=True, acepta_movimientos=True,
+        ).count(),
+    }
+    return render(request, "contabilidad/dashboard_enterprise.html", {
+        "empresa": empresa, "kpis": kpis,
+        "moneda_base": MonedaEmpresa.objects.filter(empresa=empresa, es_base=True, activa=True).exists(),
+    })
 
 
 @login_required
 def dashboard_contabilidad(request):
-    hoy = timezone.localdate()
-    inicio_mes = hoy.replace(day=1)
-
-    gastos_mes = Gasto.objects.filter(
-        fecha_factura__gte=inicio_mes,
-        fecha_factura__lte=hoy,
-    )
-
-    cxp_pendientes = CuentaPorPagar.objects.filter(pagada=False)
-    cxc_pendientes = CuentaPorCobrar.objects.filter(cobrada=False)
-    factoring_pendiente = Factoring.objects.exclude(estado="cerrado")
-
-    total_gastos_mes = decimal_cero(gastos_mes.aggregate(total=Sum("total"))["total"])
-    total_cxp = decimal_cero(cxp_pendientes.aggregate(total=Sum("monto"))["total"])
-    total_cxc = decimal_cero(cxc_pendientes.aggregate(total=Sum("monto"))["total"])
-    total_factoring = decimal_cero(factoring_pendiente.aggregate(total=Sum("monto_factura"))["total"])
-
-    pagos_factoring = decimal_cero(PagoFactoring.objects.aggregate(total=Sum("monto"))["total"])
-
-    cuentas_vencidas = cxp_pendientes.filter(fecha_vencimiento__lt=hoy)
-    cuentas_por_vencer = cxp_pendientes.filter(
-        fecha_vencimiento__gte=hoy,
-        fecha_vencimiento__lte=hoy + timezone.timedelta(days=7)
-    )
-
-    cuentas_cobrar_vencidas = cxc_pendientes.filter(fecha_vencimiento__lt=hoy)
-
-    flujo_estimado = total_cxc - total_cxp
-
-    contexto = {
-        "titulo": "Dashboard contable",
-        "hoy": hoy,
-        "total_gastos_mes": total_gastos_mes,
-        "total_cxp": total_cxp,
-        "total_cxc": total_cxc,
-        "total_factoring": total_factoring,
-        "pagos_factoring": pagos_factoring,
-        "flujo_estimado": flujo_estimado,
-        "cuentas_vencidas": cuentas_vencidas[:10],
-        "cuentas_por_vencer": cuentas_por_vencer[:10],
-        "cuentas_cobrar_vencidas": cuentas_cobrar_vencidas[:10],
-        "factoring_pendiente": factoring_pendiente[:10],
-        "total_socios": Socio.objects.filter(activo=True).count(),
-    }
-
-    return render(request, "contabilidad/dashboard.html", contexto)
+    # El tablero anterior agregaba documentos sin empresa: conservar la URL, no el agregado.
+    return dashboard_enterprise(request)
 
 
 @login_required
@@ -122,8 +84,11 @@ def crear_deuda_socio(request):
 def gastos(request):
     from conduces.services import obtener_empresa_usuario
     from .models import FacturaProveedor
+    from django.core.exceptions import PermissionDenied
 
     empresa = obtener_empresa_usuario(request)
+    if not empresa or not empresa.activa or not request.user.has_perm("contabilidad.view_facturaproveedor"):
+        raise PermissionDenied
     facturas_606 = FacturaProveedor.objects.filter(empresa=empresa).select_related(
         "proveedor", "moneda__moneda"
     ).order_by("-fecha", "-id")
@@ -147,8 +112,11 @@ def exportar_606_excel(request):
     from openpyxl import Workbook
     from conduces.services import obtener_empresa_usuario
     from .models import FacturaProveedor
+    from django.core.exceptions import PermissionDenied
 
     empresa = obtener_empresa_usuario(request)
+    if not empresa or not empresa.activa or not request.user.has_perm("contabilidad.view_facturaproveedor"):
+        raise PermissionDenied
     facturas = FacturaProveedor.objects.filter(empresa=empresa).select_related(
         "proveedor", "moneda__moneda"
     ).prefetch_related("retenciones_aplicadas").order_by("fecha", "id")
@@ -201,39 +169,72 @@ def exportar_606_excel(request):
 
 @login_required
 def factoring(request):
-    factoring_qs = Factoring.objects.all().order_by("-fecha_factura")
-    return render(request, "contabilidad/factoring.html", {"factoring": factoring_qs})
+    from django.shortcuts import redirect
+    _validar_acceso_factor(request)
+    return redirect("comercial:o2c_full_lista", tipo="factoring")
+
+
+def _validar_acceso_factor(request, permiso="view_cesionfactoring"):
+    from django.core.exceptions import PermissionDenied
+    from conduces.services import obtener_empresa_usuario
+    empresa = obtener_empresa_usuario(request)
+    if (not empresa or not empresa.activa or not empresa.modulo_facturacion
+            or not request.user.has_perm("comercial." + permiso)):
+        raise PermissionDenied
 
 
 @login_required
 def crear_factoring(request):
-    return HttpResponse("Crear factoring pendiente")
+    from django.http import HttpResponseNotAllowed
+    from django.shortcuts import redirect
+    _validar_acceso_factor(request, "gestionar_factoring_o2c")
+    if request.method not in ("GET", "HEAD"):
+        return HttpResponseNotAllowed(["GET","HEAD"])
+    return redirect("comercial:entidades_factor")
 
 
 @login_required
 def detalle_factoring(request, factoring_id):
-    return HttpResponse(f"Detalle factoring {factoring_id}")
+    return _factoring_sin_origen(request)
 
 
 @login_required
 def registrar_pago_factoring(request, factoring_id):
-    return HttpResponse(f"Pago factoring {factoring_id}")
+    return _factoring_sin_origen(request)
+
+
+def _factoring_sin_origen(request):
+    _validar_acceso_factor(request)
+    return HttpResponse(
+        "Cesión histórica sin empresa u origen demostrable. No se reinterpretó el identificador.", status=409,
+    )
 
 
 @login_required
 def cuentas_por_pagar(request):
-    cuentas = CuentaPorPagar.objects.all().order_by("fecha_vencimiento")
-    return render(request, "contabilidad/cuentas_por_pagar.html", {"cuentas": cuentas})
+    return _ruta_cxp_vigente(request)
+def _ruta_cxp_vigente(request, *, permiso="view_cuentaporpagarenterprise", bloquear=False):
+    from django.core.exceptions import PermissionDenied
+    from django.http import HttpResponse
+    from django.urls import reverse
+    from conduces.services import obtener_empresa_usuario
+    from compras.cartera import query
+    if not obtener_empresa_usuario(request) or not request.user.has_perm("contabilidad." + permiso):
+        raise PermissionDenied
+    if bloquear or request.method not in {"GET", "HEAD"}:
+        return HttpResponse("Registro histórico sin vínculo empresarial inequívoco. Operación bloqueada.", status=409)
+    params = query(request, ("estado", "proveedor", "page"))
+    return redirect(reverse("core:enterprise_cxp") + ("?" + params if params else ""))
 
 
 @login_required
 def crear_cuenta_por_pagar(request):
-    return HttpResponse("Crear cuenta por pagar pendiente")
+    return _ruta_cxp_vigente(request, permiso="add_cuentaporpagarenterprise", bloquear=True)
 
 
 @login_required
 def registrar_pago_cxp(request, cuenta_id):
-    return HttpResponse(f"Pago CXP {cuenta_id}")
+    return _ruta_cxp_vigente(request, permiso="change_cuentaporpagar", bloquear=True)
 
 
 @login_required
@@ -265,59 +266,36 @@ def crear_presupuesto(request):
 
 @login_required
 def reportes_financieros(request):
-    return render(request, "contabilidad/reportes_financieros.html")
+    from .libros import empresa_libros
+    return render(request, "contabilidad/reportes_financieros.html", {"empresa": empresa_libros(request)})
 
 
 @login_required
 def estado_resultados(request):
-    ingresos = CuentaPorCobrar.objects.filter(cobrada=True)
-    gastos_pagados = Gasto.objects.filter(estado="pagado")
-
-    total_ingresos = decimal_cero(ingresos.aggregate(total=Sum("monto"))["total"])
-    total_gastos = decimal_cero(gastos_pagados.aggregate(total=Sum("total"))["total"])
-    utilidad = total_ingresos - total_gastos
-
-    return render(request, "contabilidad/estado_resultados.html", {
-        "total_ingresos": total_ingresos,
-        "total_gastos": total_gastos,
-        "utilidad": utilidad,
-    })
+    from .libros import estados
+    return estados(request, "estado_resultados")
 
 
 @login_required
 def balance_general(request):
-    total_cxc = decimal_cero(CuentaPorCobrar.objects.filter(cobrada=False).aggregate(total=Sum("monto"))["total"])
-    total_cxp = decimal_cero(CuentaPorPagar.objects.filter(pagada=False).aggregate(total=Sum("monto"))["total"])
-
-    return render(request, "contabilidad/balance_general.html", {
-        "total_cxc": total_cxc,
-        "total_cxp": total_cxp,
-        "patrimonio_estimado": total_cxc - total_cxp,
-    })
+    from .libros import estados
+    return estados(request, "balance_general")
 
 
 @login_required
 def flujo_efectivo(request):
-    ingresos = decimal_cero(CuentaPorCobrar.objects.filter(cobrada=True).aggregate(total=Sum("monto"))["total"])
-    salidas = decimal_cero(Gasto.objects.filter(estado="pagado").aggregate(total=Sum("total"))["total"])
-
-    return render(request, "contabilidad/flujo_efectivo.html", {
-        "total_ingresos": ingresos,
-        "total_salidas": salidas,
-        "flujo_neto": ingresos - salidas,
-    })
+    return redirect("core:enterprise_treasury")
 
 
 @login_required
 def reporte_cuentas_por_cobrar(request):
-    cuentas = CuentaPorCobrar.objects.all().order_by("fecha_vencimiento")
-    return render(request, "contabilidad/reporte_cxc.html", {"cuentas": cuentas})
+    from django.shortcuts import redirect
+    return redirect("core:enterprise_cxc")
 
 
 @login_required
 def reporte_cuentas_por_pagar(request):
-    cuentas = CuentaPorPagar.objects.all().order_by("fecha_vencimiento")
-    return render(request, "contabilidad/reporte_cxp.html", {"cuentas": cuentas})
+    return _ruta_cxp_vigente(request)
 from django.shortcuts import render, redirect
 
 from .models import (
@@ -335,19 +313,9 @@ from .forms import (
 # FACTURAS 606
 # =====================================================
 
+@login_required
 def lista_facturas_606(request):
-
-    facturas = Factura606.objects.all().order_by(
-        "-fecha_comprobante"
-    )
-
-    return render(
-        request,
-        "contabilidad/facturas_606.html",
-        {
-            "facturas": facturas
-        }
-    )
+    return gastos(request)
 
 
 @login_required

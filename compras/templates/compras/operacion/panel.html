@@ -1,0 +1,6 @@
+{% extends "compras/operacion/base.html" %}{% block titulo %}Registro de tesorería{% endblock %}
+{% block nombre %}Aplicar orden existente{% endblock %}{% block descripcion %}Utilice el importe autorizado y una referencia de tesorería verificable.{% endblock %}
+{% block cuerpo %}<form class="p8-form" method="post" data-confirmar>{% csrf_token %}{{ form.non_field_errors }}<section>
+{% include "compras/operacion/campo.html" with campo=form.orden %}
+<div class="p8-grid">{% for campo in form %}{% if campo.name != 'orden' %}{% include "compras/operacion/campo.html" %}{% endif %}{% endfor %}</div></section>
+<button>Registrar aplicación</button></form>{% endblock %}
