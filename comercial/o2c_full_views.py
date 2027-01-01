@@ -360,6 +360,7 @@ def cxc_factoring_movimiento(request,pk):
                 monto_remanente=form.cleaned_data["monto_remanente"],
                 monto_reserva=form.cleaned_data["monto_reserva"],
                 monto_no_aplicado=form.cleaned_data["monto_no_aplicado"],
+                tasa_cambio=form.cleaned_data["tasa_cambio"],
             )
         except ValidationError as exc:
             form.add_error(None,exc)
@@ -425,6 +426,7 @@ def factura_factoring_movimiento(request,pk):
                 monto_remanente=form.cleaned_data["monto_remanente"],
                 monto_reserva=form.cleaned_data["monto_reserva"],
                 monto_no_aplicado=form.cleaned_data["monto_no_aplicado"],
+                tasa_cambio=form.cleaned_data["tasa_cambio"],
             )
         except ValidationError as exc:
             form.add_error(None,exc)

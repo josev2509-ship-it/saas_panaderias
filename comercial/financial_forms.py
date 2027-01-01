@@ -111,6 +111,10 @@ class FactoringMovementForm(forms.Form):
     monto = forms.DecimalField(
         label="Monto", min_value=Decimal("0.01"), max_digits=18, decimal_places=2
     )
+    tasa_cambio = forms.DecimalField(
+        label="Tasa de cobro documentada (pago del deudor en moneda extranjera)",
+        min_value=Decimal("0.000001"), max_digits=18, decimal_places=6, required=False,
+    )
     fecha_efectiva = forms.DateField(
         label="Fecha efectiva", widget=forms.DateInput(attrs={"type": "date"})
     )

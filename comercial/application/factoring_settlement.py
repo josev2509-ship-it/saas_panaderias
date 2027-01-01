@@ -4,6 +4,7 @@ import hashlib
 import json
 
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.validators import DecimalValidator
 from django.db import transaction
 from django.db.models import Max, Sum
 from django.utils import timezone
@@ -211,6 +212,7 @@ def registrar_movimiento_factoring(
     monto_remanente=None,
     monto_reserva=None,
     monto_no_aplicado=None,
+    tasa_cambio=None,
 ):
     _permission(context, "gestionar_factoring_o2c")
     cuenta, cesion = _locked_cesion(context=context, cesion_id=cesion_id)
@@ -259,6 +261,26 @@ def registrar_movimiento_factoring(
         monto_reserva=reserva,
         monto_no_aplicado=no_aplicado,
     )
+    if tipo == "PAGO_ESTADO":
+        # La tasa es la del cobro, no necesariamente la de emisión.
+        # En moneda base mantener intacta la huella histórica de reintento.
+        if tasa_cambio is None:
+            if not cuenta.moneda.es_base:
+                raise ValidationError("Indique la tasa documentada del cobro en moneda extranjera.")
+        else:
+            try:
+                tasa_cambio = Decimal(str(tasa_cambio))
+            except (ValueError, ArithmeticError) as exc:
+                raise ValidationError("Tasa de cobro inválida.") from exc
+            if not tasa_cambio.is_finite() or tasa_cambio <= 0:
+                raise ValidationError("La tasa del cobro debe ser positiva.")
+            DecimalValidator(18, 6)(tasa_cambio)
+            if cuenta.moneda.es_base and tasa_cambio != 1:
+                raise ValidationError("La tasa de la moneda base debe ser uno.")
+            if not cuenta.moneda.es_base:
+                payload["tasa_cambio"] = format(tasa_cambio, ".6f")
+    elif tasa_cambio is not None:
+        raise ValidationError("La tasa de cobro solo corresponde al pago del deudor.")
     digest = _hash(payload)
     if existing:
         return _same_existing_movement(existing, digest)
@@ -288,6 +310,7 @@ def registrar_movimiento_factoring(
             context=child_context,
             cliente=cuenta.cliente,
             moneda=cuenta.moneda,
+            tasa_cambio=tasa_cambio,
             monto=monto,
             metodo="FACTORING",
             referencia=referencia or cesion.numero,

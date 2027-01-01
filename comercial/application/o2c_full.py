@@ -203,9 +203,9 @@ def solicitar_factoring(*,context,cuenta_id,factor="",entidad_factor_id=None,por
     o=CesionFactoring.objects.create(empresa=context.empresa,numero=_num(context,"FACT"),cuenta=c,entidad_factor=entidad,factor=factor,identificacion_factor=identificacion_factor,contacto_factor=contacto_factor,referencia_contrato=referencia_contrato,modalidad_anticipo=modalidad_anticipo,base_anticipo=cedido,monto_anticipo_acordado=anticipo,porcentaje_anticipo=porcentaje_equivalente,monto_cedido=cedido,saldo_pendiente=cedido,moneda=c.moneda,tasa_cambio=tasa,dimensiones=dimensiones,estado="SOLICITADA",creado_por=context.usuario);_audit(context,o,"Cesión factoring solicitada.");_emit(context,CesionFactoringSolicitada,o,"solicitada");return o
 
 @transaction.atomic
-def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones="",medio="TRANSFERENCIA",monto_anticipo=None,monto_remanente=None,monto_reserva=None,monto_no_aplicado=None):
+def registrar_movimiento_factoring(*,context,cesion_id,tipo,monto,referencia="",fecha_efectiva=None,observaciones="",medio="TRANSFERENCIA",monto_anticipo=None,monto_remanente=None,monto_reserva=None,monto_no_aplicado=None,tasa_cambio=None):
     from comercial.application.factoring_settlement import registrar_movimiento_factoring as registrar
-    return registrar(context=context,cesion_id=cesion_id,tipo=tipo,monto=monto,referencia=referencia,fecha_efectiva=fecha_efectiva,observaciones=observaciones,medio=medio,monto_anticipo=monto_anticipo,monto_remanente=monto_remanente,monto_reserva=monto_reserva,monto_no_aplicado=monto_no_aplicado)
+    return registrar(context=context,cesion_id=cesion_id,tipo=tipo,monto=monto,referencia=referencia,fecha_efectiva=fecha_efectiva,observaciones=observaciones,medio=medio,monto_anticipo=monto_anticipo,monto_remanente=monto_remanente,monto_reserva=monto_reserva,monto_no_aplicado=monto_no_aplicado,tasa_cambio=tasa_cambio)
 
 def _reservar_ncf_nota(*, factura, tipo, modalidad):
     """Reserva el NCF correcto; el diseño del documento no altera su tipo fiscal."""

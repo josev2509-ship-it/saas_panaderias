@@ -170,6 +170,42 @@ class FactoringSettlementTest(TestCase):
         cesion.refresh_from_db()
         return factura, cuenta, cesion
 
+    def test_pr2_05_pago_estado_con_tasa_documentada(self):
+        from .models import AplicacionCobro
+        from .financial_forms import FactoringMovementForm
+
+        usd = Moneda.objects.create(codigo="USD", nombre="Dólar", simbolo="USD")
+        self.moneda = MonedaEmpresa.objects.create(empresa=self.empresa, moneda=usd, es_base=False)
+        factura, cuenta, cesion = self.assignment(total="1000", saldo="800", cedido="800", reserve="0")
+        factura.tasa_cambio = Decimal("57")
+        factura.save(update_fields=["tasa_cambio"])
+        self.movement(cesion, "deposito", "DEPOSITO", "800")
+        pago = (cesion, "pago-usd", "PAGO_ESTADO", "800")
+        campo = FactoringMovementForm().fields["tasa_cambio"]
+        self.assertEqual(campo.clean("58.25"), Decimal("58.25"))
+        before = ReciboCobro.objects.count()
+        for tasa in (None, "0", "-1", "NaN", "0.1234567"):
+            with self.subTest(tasa=tasa), self.assertRaises(ValidationError):
+                self.movement(*pago, **({} if tasa is None else {"tasa_cambio": tasa}))
+        cuenta.refresh_from_db()
+        self.assertEqual(cuenta.saldo, 800)
+        self.assertEqual(ReciboCobro.objects.count(), before)
+        mov = self.movement(*pago, tasa_cambio="58.25")
+        self.assertEqual(self.movement(*pago, tasa_cambio="58.2500").pk, mov.pk)
+        with self.assertRaises(ValidationError):
+            self.movement(*pago, tasa_cambio="59")
+        self.assertEqual(self.movement(*pago, tasa_cambio="58.25").pk, mov.pk)
+        cuenta.refresh_from_db()
+        self.assertEqual(cuenta.saldo, 0)
+        self.assertEqual(ReciboCobro.objects.count(), before + 1)
+        recibo = mov.recibo_cobro
+        self.assertEqual((recibo.moneda, recibo.monto, recibo.tasa_cambio), (self.moneda, 800, Decimal("58.25")))
+        aplicacion = AplicacionCobro.objects.get(recibo=recibo, cuenta=cuenta)
+        self.assertEqual(aplicacion.diferencia_cambiaria, Decimal("1000"))
+        factura.refresh_from_db()
+        self.assertEqual((factura.total, factura.tasa_cambio), (1000, 57))
+        self.assertEqual(calcular_cuadre_factoring(cesion).saldo_deudor_cedido, 0)
+
     def test_f04_registro_sin_soporte_no_se_usa_como_fecha_del_ultimo_deposito(self):
         from datetime import date
         from django.template.loader import render_to_string
