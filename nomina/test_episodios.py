@@ -35,19 +35,22 @@ class Vigencias(TestCase):
         n.save()
         return n.detalles.get()
 
-    def reincorporar(self):
+    def reincorporar(self, *, solape=False):
         e=self.employee(salary="30000")
         q1,q2=self.pair(employees=[e])
         ctx=OperationContext(empresa=self.company,usuario=self.user,origen="rrhh.reingreso")
-        def contrato(d,s):
-            return ContratoEmpleado.objects.create(empresa=self.company,empleado=e,inicio=d,puesto=e.puesto,
-                tipo="INDEFINIDO",salario=s,estado="ACTIVO",firmado=True,fin=q1.hasta if d<q1.desde else None)
-        original=contrato(e.fecha_ingreso,30000)
+        # Cada expediente tiene su vigencia al firmarse. El cierre pertenece
+        # a la salida registrada, no a una edición del documento firmado.
+        def contrato(desde, salario, *, version, fin=None):
+            return ContratoEmpleado.objects.create(
+                empresa=self.company, empleado=e, inicio=desde, fin=fin, puesto=e.puesto,
+                tipo="INDEFINIDO", salario=salario, estado="ACTIVO", version=version, firmado=True,
+            )
+
+        contrato(e.fecha_ingreso, 30000, version=1, fin=q2.desde if solape else q1.hasta)
         prev=self.calcular(q1)
         frozen=prev.snapshot
         due=ensure_payroll_obligation(context=ctx,detail=prev)
-        original.estado="FINALIZADO"
-        original.save(update_fields=["estado"])
         SalidaEmpleado.objects.create(empleado=e,empresa=self.company,fecha_salida=q1.hasta,
             ultima_fecha_laborada=q1.hasta,estado="CERRADA",responsable="Acta",tipo="RENUNCIA")
         e.fecha_ingreso=q2.desde
@@ -55,8 +58,21 @@ class Vigencias(TestCase):
         e.save()
         ep=ReingresoEmpleado.objects.create(empleado=e,empresa=self.company,fecha_reingreso=e.fecha_ingreso,
             salario=36000,puesto=e.puesto,centro=e.centro,departamento=e.departamento,tipo_contrato="INDEFINIDO")
-        args=dict(context=ctx,episodio=ep,contrato=contrato(q2.desde,36000),soporte="Acto de reingreso",continuidad="PENDIENTE")
+        args=dict(context=ctx,episodio=ep,contrato=contrato(q2.desde, 36000, version=2),soporte="Acto de reingreso",continuidad="PENDIENTE")
         return args,q2,due,frozen
+
+    def test_contrato_de_origen_firmado_no_admite_cambio_tras_la_salida(self):
+        args, segundo, deuda, _ = self.reincorporar()
+        anterior = ContratoEmpleado.objects.exclude(pk=args["contrato"].pk).get()
+        self.assertEqual(anterior.fin, deuda.detalle_nomina.nomina.periodo.hasta)
+        self.assertEqual(args["contrato"].inicio, segundo.desde)
+        self.assertTrue(anterior.firmado)
+        anterior.estado = "FINALIZADO"
+        with self.assertRaisesMessage(ValueError, "firmado"):
+            anterior.save(update_fields=["estado"])
+        anterior.refresh_from_db()
+        self.assertEqual((anterior.estado, anterior.firmado), ("ACTIVO", True))
+        self.assertEqual(anterior.fin, deuda.detalle_nomina.nomina.periodo.hasta)
 
     def test_dos_contratos_un_ciclo_y_una_identidad(self):
         args,second,due,snap=self.reincorporar()
@@ -115,11 +131,12 @@ class Vigencias(TestCase):
         self.assertEqual(ObligacionPagoNomina.objects.count(),1)
 
     def test_sin_dictamen_no_infiere_y_bloquea_solape(self):
-        args,second,due,snap=self.reincorporar()
+        args,second,due,snap=self.reincorporar(solape=True)
         with self.assertRaises(ValidationError):
             habilitar_reingreso(**dict(args,continuidad=""))
         old=ContratoEmpleado.objects.exclude(pk=args["contrato"].pk).get()
-        ContratoEmpleado.objects.filter(pk=old.pk).update(fin=None)
+        self.assertTrue(old.firmado)
+        self.assertEqual(old.fin, second.desde)
         with self.assertRaises(ValidationError):
             habilitar_reingreso(**args)
         n=process_payroll(empresa=self.company, periodo=second)
