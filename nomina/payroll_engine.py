@@ -352,14 +352,24 @@ def process_payroll(*, empresa, periodo, usuario=None):
                 fecha__range=(periodo.ciclo, month_end),
                 estado__in=("APROBADA", "APLICADA"),
             ).aggregate(value=Sum("monto"))["value"] or ZERO)
-        tss_base_month = money(salario_origen + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_tss), ZERO))
-        infotep_base_month = money(salario_origen + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.cotiza_infotep), ZERO))
+        # Solo el flujo de ciclo ya acumula el mes. Para una semana, convertir
+        # también las variables antes de los topes y del reparto al período.
+        scale = factor if periodicity == "SEMANAL" else Decimal("1")
+        monthly_overtime = money(monthly_overtime / scale)
+
+        def monthly_income(flag):
+            amount = sum((n.monto for n in monthly_additions
+                          if n.concepto.tipo == "INGRESO" and getattr(n.concepto, flag)), ZERO)
+            return amount / scale
+
+        tss_base_month = money(salario_origen + monthly_income("cotiza_tss"))
+        infotep_base_month = money(salario_origen + monthly_income("cotiza_infotep"))
         monthly_tss_base, monthly_infotep_base = tss_base_month, infotep_base_month
         monthly_afp = money(min(monthly_tss_base, legal.tope_svds) * legal.afp_empleado)
         monthly_sfs = money(min(monthly_tss_base, legal.tope_sfs) * legal.sfs_empleado)
         taxable_month = max(money(
             salario_origen + monthly_overtime
-            + sum((n.monto for n in monthly_additions if n.concepto.tipo == "INGRESO" and n.concepto.gravable), ZERO)
+            + monthly_income("gravable")
             - monthly_afp - monthly_sfs
         ), ZERO)
         annual_isr = calculate_isr_annual(taxable_month * 12, legal.escala_isr)

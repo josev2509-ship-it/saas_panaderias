@@ -24,6 +24,7 @@ from .models import (
 )
 from .payroll_engine import (
     ensure_legal_parameters,
+    money,
     process_payroll,
     resumen_ciclo_quincenal,
     salario_ordinario_periodo,
@@ -113,6 +114,48 @@ class MonthlyBiweeklyPayrollTests(TestCase):
             self.period(cycle, 1, employees=employees),
             self.period(cycle, 2, employees=employees),
         )
+
+    def test_pr2_03_base_semanal_separa_exentos_y_horas(self):
+        from rrhh.models import HoraExtra
+
+        emp = self.employee("SEM", "30000", payment="SEMANAL")
+        kind = TipoNomina.objects.create(empresa=self.company, nombre="Semana", periodicidad="SEMANAL")
+        p = PeriodoNomina.objects.create(
+            empresa=self.company, tipo=kind, desde=date(2026, 8, 1), hasta=date(2026, 8, 7),
+            fecha_pago_prevista=date(2026, 8, 7),
+        )
+        p.empleados.set([emp])
+        for code, amount, affects in (("VARIABLE", "1000.01", True), ("EXENTO", "35.45", False)):
+            concepto = ConceptoNomina.objects.create(
+                empresa=self.company, codigo=code, nombre=code, tipo="INGRESO",
+                cotiza_tss=affects, cotiza_infotep=affects, gravable=affects)
+            if affects:
+                variable = concepto
+            NovedadNomina.objects.create(empresa=self.company, empleado=emp, periodo=p,
+                                        concepto=concepto, monto=amount, estado="APROBADA")
+        HoraExtra.objects.create(empresa=self.company, empleado=emp, fecha=p.desde, horas=1,
+                                 monto="250.07", estado="APROBADA")
+        d = process_payroll(empresa=self.company, periodo=p).detalles.get()
+        bases = d.snapshot["bases"]
+        self.assertEqual(d.ingresos, Decimal("8785.53"))
+        self.assertEqual(Decimal(bases["tss_mensual"]), Decimal("34000.04"))
+        self.assertEqual(Decimal(bases["infotep_mensual"]), Decimal("34000.04"))
+        legal = ParametroLegalNomina.objects.get(
+            empresa=self.company, vigente_desde__lte=p.desde, vigente_hasta__gte=p.hasta,
+        )
+        afp = money(Decimal("34000.04") * legal.afp_empleado)
+        sfs = money(Decimal("34000.04") * legal.sfs_empleado)
+        self.assertEqual(Decimal(bases["isr_mensual"]), Decimal("35000.32") - afp - sfs)
+        self.assertEqual(d.afp_empleado, money(afp / 4))
+
+        # El tope se aplica a la base mensual equivalente, antes de dividir.
+        NovedadNomina.objects.create(
+            empresa=self.company, empleado=emp, periodo=p, concepto=variable,
+            monto=legal.tope_svds, estado="APROBADA",
+        )
+        d = process_payroll(empresa=self.company, periodo=p).detalles.get()
+        tope = money(legal.tope_svds * legal.afp_empleado)
+        self.assertEqual(d.afp_empleado, money(tope / 4))
 
     def test_exact_distribution_for_even_and_odd_cents_is_persisted(self):
         cases = (
@@ -305,7 +348,8 @@ class MonthlyBiweeklyPayrollTests(TestCase):
         self.assertCountEqual(payroll.incidencias_calculo.values_list("empleado_id", flat=True), [left.pk, right.pk])
         self.assertCountEqual(payroll.detalles.values_list("empleado_id", flat=True), [clear.pk, draft.pk])
         self.assertTrue(payroll.requiere_revision)
-        response = self.client.post(reverse("nomina:estado", args=[payroll.pk]), {"estado": "APROBADA"})
+        from .views import _version_periodo
+        response = self.client.post(reverse("nomina:estado", args=[payroll.pk]), {"estado": "APROBADA", "version": _version_periodo(payroll.periodo, payroll)})
         self.assertEqual(response.status_code, 409)
 
     def test_partial_month_and_absence_are_localized_blockers(self):
@@ -318,7 +362,8 @@ class MonthlyBiweeklyPayrollTests(TestCase):
         self.assertQuerySetEqual(payroll.detalles.values_list("empleado__codigo", flat=True), ["VALID"], ordered=False)
         self.assertEqual(payroll.incidencias_calculo.count(), 2)
         self.assertTrue(payroll.requiere_revision)
-        response = self.client.post(reverse("nomina:estado", args=[payroll.pk]), {"estado": "APROBADA"})
+        from .views import _version_periodo
+        response = self.client.post(reverse("nomina:estado", args=[payroll.pk]), {"estado": "APROBADA", "version": _version_periodo(payroll.periodo, payroll)})
         self.assertEqual(response.status_code, 409)
 
     def test_disjoint_groups_and_other_company_do_not_create_false_duplicates(self):
