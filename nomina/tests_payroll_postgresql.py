@@ -85,6 +85,85 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
         ensure_legal_parameters(self.company, date(2026, 8, 31))
         _canonical_concepts(self.company)
 
+    def test_pr2_02_confirmacion_durante_recalculo_no_mezcla_importe_y_version(self):
+        from queue import Queue
+        from time import monotonic, sleep
+
+        from django.contrib.humanize.templatetags.humanize import intcomma
+        from django.template.defaultfilters import floatformat
+
+        from . import views
+        from .models import ConceptoNomina, NovedadNomina
+
+        period = self.periods[0]
+        payroll = process_payroll(empresa=self.company, periodo=period)
+        old_net = payroll.total_neto
+        self.user.user_permissions.add(*Permission.objects.filter(
+            content_type__app_label="nomina", codename__in=("view_nomina", "change_nomina"),
+        ))
+        self.client.force_login(self.user)
+        url = reverse("nomina:accion_periodo", args=[period.pk, "aprobar"])
+        original = self.client.get(url)
+        self.assertEqual(original.status_code, 200)
+        token = original.context["version"]
+        bonus = ConceptoNomina.objects.create(
+            empresa=self.company, codigo="PR2_02", nombre="Bono prueba", tipo="INGRESO",
+        )
+        NovedadNomina.objects.create(
+            empresa=self.company, empleado=self.employee, periodo=period, concepto=bonus,
+            monto=1000, estado="APROBADA",
+        )
+        backend = Queue()
+        version = views._version_periodo
+
+        def recalculate():
+            connections.close_all()
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    backend.put(cursor.fetchone()[0])
+                return process_payroll(empresa=self.company, periodo=period).total_neto
+            finally:
+                connections.close_all()
+
+        def during_read(p, n):
+            # Intercalar el escritor entre la cabecera leída y la huella real.
+            # No basta con que el hilo se haya iniciado: comprobar el bloqueo en PG.
+            jobs.append(pool.submit(recalculate))
+            writer = backend.get(timeout=10)
+            limit = monotonic() + 15
+            with connection.cursor() as cursor:
+                while not jobs[0].done():
+                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [writer])
+                    if cursor.fetchone()[0]:
+                        break
+                    if monotonic() >= limit:
+                        self.fail("El recálculo no alcanzó el punto de exclusión.")
+                    sleep(0.01)
+            return version(p, n)
+
+        jobs = []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with patch.object(views, "_version_periodo", side_effect=during_read):
+                shown = self.client.get(url)
+            new_net = jobs[0].result(timeout=30)
+
+        self.assertEqual(shown.status_code, 200)
+        self.assertNotEqual(new_net, old_net)
+        self.assertContains(shown, "Neto RD$ " + intcomma(floatformat(old_net, 2)))
+        self.assertContains(shown, f'name="version" type="hidden" value="{token}"')
+        self.assertEqual(shown.context["version"], token)
+        self.assertEqual(self.client.post(url, {"estado": "APROBADA", "version": token}).status_code, 409)
+        payroll.refresh_from_db()
+        self.assertEqual((payroll.estado, payroll.total_neto), ("CALCULADA", new_net))
+        current = self.client.get(url)
+        self.assertContains(current, "Neto RD$ " + intcomma(floatformat(new_net, 2)))
+        fresh = current.context["version"]
+        self.assertNotEqual(fresh, token)
+        self.assertEqual(self.client.post(url, {"estado": "APROBADA", "version": fresh}).status_code, 302)
+        payroll.refresh_from_db()
+        self.assertEqual((payroll.estado, payroll.total_neto), ("APROBADA", new_net))
+
     def test_q1_y_q2_concurrentes_share_one_salary_reference(self):
         barrier = Barrier(2)
 

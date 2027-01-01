@@ -266,8 +266,10 @@ def _acciones(request, per, payroll):
 @gestion_humana_requerida("nomina.view_nomina")
 @transaction.atomic
 def accion_periodo(request, pk, accion):
-    per = _periodo(request, pk, lock=request.method == "POST")
-    payroll = _corrida(per, lock=request.method == "POST")
+    # También al abrir: el recálculo reutiliza la corrida. Mantener el orden
+    # período → nómina hasta renderizar los importes y su versión en esta transacción.
+    per = _periodo(request, pk, lock=True)
+    payroll = _corrida(per, lock=True)
     if accion not in ("borrador", "calcular", "aprobar", "cerrar"):
         raise Http404
     if not _perm(request, "change_nomina" if accion in ("aprobar", "cerrar") else "add_nomina"):
