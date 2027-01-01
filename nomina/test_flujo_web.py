@@ -92,6 +92,39 @@ class Panel(TestCase):
         self.assertContains(self.client.get(path("dashboard")), "Segunda quincena")
         self.assertFalse(Nomina.objects.exists())
 
+    def test_pr2_02_recalculo_invalida_aprobacion(self):
+        from .models import ConceptoNomina, NovedadNomina
+
+        self.client.post(self.new, valores(self.kind, empleados=[self.worker.pk]))
+        p = PeriodoNomina.objects.get()
+        self.assertEqual(self.client.post(*self.step(p, "calcular")).status_code, 302)
+        n = Nomina.objects.get()
+        original = n.detalles.get()
+        url, anterior = self.step(p, "aprobar", "APROBADA")
+        bono = ConceptoNomina.objects.create(
+            empresa=self.company, codigo="BONO", nombre="Bono", tipo="INGRESO",
+        )
+        NovedadNomina.objects.create(empresa=self.company, empleado=self.worker, periodo=p,
+                                    concepto=bono, monto=1000, estado="APROBADA")
+        self.assertEqual(self.client.post(*self.step(p, "calcular")).status_code, 302)
+        nuevo = n.detalles.get()
+        self.assertEqual(original.pk, nuevo.pk)
+        self.assertEqual(nuevo.ingresos - original.ingresos, 1000)
+        self.assertEqual(self.client.post(url, anterior).status_code, 409)
+        directa = path("estado", n.pk)
+        self.assertEqual(self.client.post(directa, anterior).status_code, 409)
+        self.assertEqual(self.client.post(directa, {"estado": "APROBADA"}).status_code, 409)
+        versiones = {"estado": "APROBADA", "version": [anterior["version"], anterior["version"]]}
+        self.assertEqual(self.client.post(directa, versiones).status_code, 409)
+        n.refresh_from_db()
+        self.assertEqual(n.estado, "CALCULADA")
+        _, actual = self.step(p, "aprobar", "APROBADA")
+        self.assertNotEqual(actual["version"], anterior["version"])
+        self.assertEqual(self.client.post(url, actual).status_code, 302)
+        self.assertEqual(self.client.post(url, actual).status_code, 409)
+        n.refresh_from_db()
+        self.assertEqual(n.estado, "APROBADA")
+
     def test_transiciones_confirmadas_no_pagan(self):
         data = valores(self.kind, empleados=[self.worker.pk])
         self.assertEqual(self.client.post(self.new, data).status_code, 302)

@@ -297,14 +297,28 @@ def accion_periodo(request, pk, accion):
 
 
 def _version_periodo(per, payroll):
-    # Un cálculo sustituye líneas. Detectar pestañas abiertas antes de recalcular.
+    # El recálculo reutiliza las PK del detalle. Vincular la confirmación
+    # al contenido calculado, incluyendo el desglose y las bases congeladas.
     import hashlib
-    from django.db.models import Max
-    latest = payroll.detalles.aggregate(ultimo=Max("pk"))["ultimo"] if payroll else None
-    values = (_fechas(per), list(per.empleados.order_by("pk").values_list("pk", flat=True)),
-            payroll.pk if payroll else None, payroll.estado if payroll else None,
-            payroll.snapshot_reglas if payroll else None, latest)
-    return hashlib.sha256(repr(values).encode()).hexdigest()
+    import json
+    from django.core.serializers.json import DjangoJSONEncoder
+    from .models import LineaDetalleNomina
+
+    digest = hashlib.sha256()
+
+    def include(value):
+        data = json.dumps(value, cls=DjangoJSONEncoder, sort_keys=True, separators=(",", ":"))
+        digest.update(data.encode("utf-8") + b"\n")
+
+    include((_fechas(per), list(per.empleados.order_by("pk").values_list("pk", flat=True))))
+    if payroll:
+        include(Nomina.objects.filter(pk=payroll.pk).values().get())
+        for row in payroll.detalles.order_by("pk").values().iterator():
+            include(row)
+        lines = LineaDetalleNomina.objects.filter(detalle__nomina=payroll)
+        for row in lines.order_by("pk").values().iterator():
+            include(row)
+    return digest.hexdigest()
 
 
 @login_required
@@ -443,6 +457,10 @@ def estado(request, pk):
         return HttpResponse(
             "La nómina mantiene incidencias bloqueantes y no puede aprobarse.", status=409
         )
+    # Esta URL también es accesible directamente. Validar después de
+    # bloquear la corrida y antes de guardar cualquier transición.
+    if new == "APROBADA" and request.POST.getlist("version") != [_version_periodo(obj.periodo, obj)]:
+        return HttpResponse("La nómina cambió. Revise el cálculo y confirme de nuevo.", status=409)
     previous = obj.estado
     obj.estado = new
     obj.save(update_fields=["estado"])

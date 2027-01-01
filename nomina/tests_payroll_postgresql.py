@@ -182,6 +182,9 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
         ))
         self.client.force_login(self.user)
         url = reverse("nomina:estado", args=[payroll.pk])
+        from .views import _version_periodo
+
+        version = _version_periodo(payroll.periodo, payroll)
         barrier = Barrier(2)
 
         def run(index):
@@ -190,7 +193,7 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
                 barrier.wait(timeout=15)
                 if index:
                     return apply_official_update(empresa=self.company, consultation=consultation, usuario=self.user).pk
-                return self.client.post(url, {"estado": "APROBADA"}).status_code
+                return self.client.post(url, {"estado": "APROBADA", "version": version}).status_code
             finally:
                 connections.close_all()
 
@@ -203,7 +206,7 @@ class BiweeklyPayrollPostgreSQLConcurrencyTests(TransactionTestCase):
         self.assertEqual(payroll.snapshot_reglas, frozen)
         self.assertIn((status, payroll.estado), {(302, "APROBADA"), (409, "CALCULADA")})
         if status == 409:
-            self.assertContains(self.client.post(url, {"estado": "APROBADA"}), "Recalcule", status_code=409)
+            self.assertContains(self.client.post(url, {"estado": "APROBADA", "version": version}), "Recalcule", status_code=409)
 
     @patch("nomina.official_parameters.timezone.localdate", return_value=date(2026, 8, 30))
     def test_same_official_proposal_is_adopted_once_concurrently(self, _localdate):
