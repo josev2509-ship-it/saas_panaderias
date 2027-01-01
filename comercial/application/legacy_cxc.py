@@ -81,6 +81,10 @@ def cancelar_cxc_factura_historica(*,factura_id,usuario=None,request=None):
     factura=Factura.objects.select_for_update().get(pk=factura_id)
     if not cuenta:return None
     if cuenta.aplicaciones.filter(revertida=False).exists():raise ValidationError("La factura tiene cobros aplicados; reviértalos antes de anular.")
+    # La compensación y su reverso serializan contra la misma CxC bloqueada.
+    from contabilidad.models import CompensacionP2P
+    if CompensacionP2P.objects.filter(cuenta_cobrar_id=cuenta.pk, estado="APLICADA").exists():
+        raise ValidationError("Revierta la compensación aplicada antes de anular la factura.")
     if hasattr(cuenta,"cesion_factoring") and cuenta.cesion_factoring.estado not in {"RECHAZADA","CANCELADA"}:raise ValidationError("La factura tiene una cesión de factoring activa.")
     if cuenta.estado=="CANCELADA":return cuenta
     anterior=cuenta.saldo;cuenta.saldo=Decimal("0");cuenta.estado="CANCELADA";cuenta.save(update_fields=["saldo","estado","actualizado_en"])

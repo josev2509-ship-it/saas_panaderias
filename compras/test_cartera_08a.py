@@ -466,6 +466,61 @@ class CarteraTest(TestCase):
         self.client.force_login(lector)
         self.assertNotContains(self.client.get(url), self.lista)
 
+    def test_pr2_04_anulacion_exige_revertir_compensacion_historica(self):
+        from django.core.exceptions import ValidationError
+        from comercial.application.legacy_cxc import (
+            cancelar_cxc_factura_historica, crear_cxc_factura_historica,
+        )
+        from comercial.models import Cliente, MovimientoCxC
+        from conduces.models import ComprobanteFiscal, Factura
+        from .application.settlements import aplicar_compensacion, revertir_compensacion
+
+        Cliente.objects.create(
+            empresa=self.empresa, codigo="CLI-H", tipo_cliente=Cliente.Tipo.INSTITUCION_GUBERNAMENTAL,
+            nombre_comercial="Institución", rnc_cedula="401-50561-4", condicion_pago=Cliente.CondicionPago.CREDITO,
+            dias_credito=30, moneda_comercial=self.moneda, creado_por=self.user,
+        )
+        hoy = timezone.localdate()
+        comprobante = ComprobanteFiscal.objects.create(
+            empresa=self.empresa, tipo="B15", ncf="B1500000001",
+            fecha_validez=hoy + timedelta(days=30), usado=True,
+        )
+        origen = Factura.objects.create(
+            empresa=self.empresa, comprobante=comprobante, cliente_nombre="Institución",
+            cliente_rnc="401-50561-4", fecha_factura=hoy, fecha_inicio=hoy, fecha_fin=hoy,
+            total=1000, estado="emitida",
+        )
+        c, _ = crear_cxc_factura_historica(factura_id=origen.pk, usuario=self.user)
+        a = self.account
+        ajuste = aplicar_compensacion(
+            context=self.ctx, cuenta_cobrar_id=c.pk, cuenta_pagar_id=a.pk,
+            monto=100, clave_idempotencia="historica-con-cxp",
+        )
+        cancelar = dict(factura_id=origen.pk, usuario=self.user)
+
+        def estado():
+            c.refresh_from_db()
+            a.refresh_from_db()
+            ajuste.refresh_from_db()
+            return (
+                c.saldo, c.estado, a.saldo, ajuste.estado, huella(),
+                list(MovimientoCxC.objects.filter(cuenta=c).order_by("pk").values()),
+            )
+
+        previa = estado()
+        self.assertEqual((previa[0], previa[2]), (900, 9900))
+        with self.assertRaisesMessage(ValidationError, "compensa"):
+            cancelar_cxc_factura_historica(**cancelar)
+        self.assertEqual(estado(), previa)
+        revertir_compensacion(context=self.ctx, compensacion_id=ajuste.pk, motivo="Reverso autorizado")
+        a.refresh_from_db()
+        self.assertEqual((estado()[0], a.saldo), (1000, 10000))
+        cancelar_cxc_factura_historica(**cancelar)
+        final = estado()
+        self.assertEqual(final[:3], (0, "CANCELADA", 10000))
+        cancelar_cxc_factura_historica(**cancelar)
+        self.assertEqual(estado(), final)
+
     def test_dos_compensaciones_reales_no_se_restan_dos_veces_y_propuesta_no_paga(self):
         from comercial.models import Cliente, FacturaVenta, CuentaPorCobrar
         from .application.settlements import aplicar_compensacion, proponer_compensacion, revertir_compensacion
