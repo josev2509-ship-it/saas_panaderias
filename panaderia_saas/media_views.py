@@ -5,6 +5,7 @@ from django.contrib.auth.decorators import login_required
 from django.http import FileResponse, Http404
 
 from conduces.services import obtener_empresa_usuario
+from rrhh.access import gestion_humana_requerida
 
 
 def _safe_name(value):
@@ -14,6 +15,13 @@ def _safe_name(value):
     if candidate.is_absolute() or any(part in {"", ".", ".."} for part in candidate.parts):
         raise Http404
     return candidate.as_posix()
+
+
+@gestion_humana_requerida("nomina.view_pagonomina")
+def _soporte_pago(request, pago):
+    if request.empresa_operativa.pk != pago.empresa_id:
+        raise Http404
+    return pago.soporte
 
 
 def _field_for_user(request, name):
@@ -30,6 +38,14 @@ def _field_for_user(request, name):
     from nomina.models import PagoNomina, PrestamoEmpleado, ReciboNomina
     from rrhh.models import DocumentoEmpleado, Empleado
 
+    # Resolver antes del catálogo general: un alias de Documento no
+    # debe permitir eludir la autorización de la pantalla de origen.
+    pago = PagoNomina.objects.filter(empresa=empresa, soporte=name).only("empresa_id", "soporte").first()
+    if pago is not None:
+        if not request.user.has_perm("nomina.view_pagonomina"):
+            raise Http404
+        return _soporte_pago(request, pago)
+
     lookups = [
         (Empresa, "logo", {"pk": empresa.pk}, None),
         (Documento, "archivo", {"empresa": empresa}, None),
@@ -37,7 +53,6 @@ def _field_for_user(request, name):
         (DocumentoEmpleado, "archivo", {"empresa": empresa}, "rrhh.view_documentoempleado"),
         (PrestamoEmpleado, "documento_soporte", {"empresa": empresa}, "nomina.view_prestamoempleado"),
         (ReciboNomina, "archivo", {"detalle__nomina__empresa": empresa}, "nomina.view_recibonomina"),
-        (PagoNomina, "soporte", {"empresa": empresa}, "nomina.view_pagonomina"),
         (Factura, "xml_ecf", {"empresa": empresa}, "conduces.view_factura"),
         (Factura, "pdf_ecf_externo", {"empresa": empresa}, "conduces.view_factura"),
         (ProductoComercial, "imagen", {"empresa": empresa}, "comercial.view_productocomercial"),

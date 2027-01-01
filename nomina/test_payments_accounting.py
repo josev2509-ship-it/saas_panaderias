@@ -240,6 +240,53 @@ class PayrollPaymentsAccountingTests(TestCase):
             empresa=self.company, origen_tipo="NOMINA_RECONOCIMIENTO"
         ).exists())
 
+    def test_pr2_06_descarga_soporte_revalida_disponibilidad(self):
+        from io import BytesIO
+        from django.contrib.auth.models import Permission
+
+        pago = register_payment(
+            context=self.context, obligation=self.obligation(), amount="4000", date=date(2026, 12, 20),
+            method="TRANSFERENCIA", idempotency_key="payroll-media", account=self.bank,
+        )
+        pago.soporte = "nomina/pagos/soportes/prueba.pdf"
+        pago.save(update_fields=["soporte"])
+        self.user.is_superuser = self.user.is_staff = False
+        self.user.save()
+        permiso = Permission.objects.get(content_type__app_label="nomina", codename="view_pagonomina")
+        self.user.user_permissions.add(permiso)
+        self.client.force_login(self.user)
+        path = "/media/" + pago.soporte.name
+        detalle = reverse("nomina:pago_detalle", args=[pago.pk])
+        with patch.object(pago.soporte.storage, "open", side_effect=lambda *a: BytesIO(b"prueba")) as opened:
+            self.assertEqual(self.client.get(path).status_code, 200)
+            opened.reset_mock()
+            self.assertEqual(self.client.get(detalle).status_code, 200)
+            self.company.activa = False
+            self.company.save(update_fields=["activa"])
+            self.assertIn(self.client.get(path).status_code, (403, 404))
+            self.assertIn(self.client.get(detalle).status_code, (403, 404))
+            self.company.activa = True
+            self.company.modulo_nomina = False
+            self.company.save(update_fields=["activa", "modulo_nomina"])
+            self.assertIn(self.client.get(path).status_code, (403, 404))
+            self.company.modulo_nomina = True
+            self.company.save(update_fields=["modulo_nomina"])
+            with patch("rrhh.access.estado_acceso_modulo_request", return_value=(False, True)):
+                self.assertIn(self.client.get(path).status_code, (403, 404))
+            with self.settings(SASTRE_PILOTO_CONSULTA=f"{self.user.pk}:7:{self.company.pk}"):
+                # El piloto captura su configuración cuando se construye el middleware.
+                piloto = self.client_class()
+                piloto.force_login(self.user)
+                self.assertIn(piloto.get(path).status_code, (403, 404))
+            self.user.user_permissions.remove(permiso)
+            self.assertIn(self.client.get(path).status_code, (403, 404))
+            otro = User.objects.create_user("soportes-otro")
+            Empresa.objects.create(usuario=otro, nombre="Otra", modulo_nomina=True)
+            otro.user_permissions.add(permiso)
+            self.client.force_login(otro)
+            self.assertIn(self.client.get(path).status_code, (403, 404))
+            opened.assert_not_called()
+
     def test_partial_full_idempotency_payload_conflict_and_overpayment(self):
         obligation = self.obligation()
         first = register_payment(
