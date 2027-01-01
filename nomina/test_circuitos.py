@@ -80,7 +80,45 @@ class Financiera(Accounts):
 
 
 class CapitalTests(Financiera, TestCase):
-    con_auxiliar=False
+    con_auxiliar = False
+
+    def test_pr2_01_abono_unico_en_tres_cierres(self):
+        from .models import PeriodoNomina, Nomina
+
+        data = self.deposit(monto=D("100"))
+        self.assertEqual(capital.cobrar(**data).pk, capital.cobrar(**data).pk)
+        amounts = []
+        for i in range(3):
+            p = PeriodoNomina.objects.create(
+                empresa=self.company, tipo=self.payroll.periodo.tipo,
+                desde=date(2027, i + 1, 1), hasta=date(2027, i + 1, 28))
+            payroll = Nomina.objects.create(empresa=self.company, periodo=p, numero=f"PARCIAL-{i}")
+            for _ in range(2):
+                total, rows = loans.provision_payroll_loans(payroll=payroll, employee=self.employee)
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0].numero, i + 1)
+            self.assertEqual(payroll.cuotas_prestamos.count(), 1)
+            amounts.append(total)
+            loans.finalize_payroll_loans(payroll)
+            loans.finalize_payroll_loans(payroll)
+        self.loan.refresh_from_db()
+        self.assertEqual((amounts, self.loan.saldo), ([100, 200, 200], 0))
+        self.assertEqual(self.loan.estado, "PAGADO")
+        self.assertEqual(self.loan.cuotas_detalle.filter(estado="APLICADA").count(), 3)
+        self.assertEqual(self.loan.abonos_banco.count(), 1)
+
+    def test_pr2_01_abono_posterior_y_reversion(self):
+        self.payroll.periodo.hasta = date(2026, 12, 28)
+        self.payroll.periodo.save(update_fields=["hasta"])
+        loans.provision_payroll_loans(payroll=self.payroll, employee=self.employee)
+        loans.finalize_payroll_loans(self.payroll)
+        a = capital.cobrar(**self.deposit(monto=D("71.25")))
+        self.loan.refresh_from_db()
+        self.assertEqual(capital.aplicar_plan(self.loan, 1), (2, D("128.75")))
+        capital.deshacer_cobro(context=self.context, cobro=a, motivo="Extorno parcial documentado")
+        self.loan.refresh_from_db()
+        self.assertEqual(capital.aplicar_plan(self.loan, 1), (2, D("200")))
+
     def test_html_cobro_recibo_privado_y_salida(self):
         link=reverse("nomina:capital_banco",args=[self.loan.pk])
         detail=reverse("nomina:prestamo_detalle",args=[self.loan.pk])

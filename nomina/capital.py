@@ -70,18 +70,27 @@ def _open(loan):
 
 
 def aplicar_plan(loan, por_nomina):
-    """Los descuentos anteriores ocupan números completos. Aplicar créditos en orden a los siguientes."""
-    external = loan.abonos_banco.filter(salida=None).aggregate(suma=Sum("monto", default=0))["suma"]
-    for n in range(por_nomina+1, loan.cuotas+1):
+    """Repartir una sola vez el capital efectivamente cobrado, desde el inicio del plan."""
+    # Una cuota aplicada puede cubrir solo el remanente de un tramo. El número
+    # de descuentos no indica cuánto del abono bancario queda por consumir.
+    credited = loan.abonos_banco.filter(salida=None).aggregate(
+        suma=Sum("monto", default=0)
+    )["suma"]
+    credited += loan.cuotas_detalle.filter(estado="APLICADA").aggregate(
+        suma=Sum("monto", default=0)
+    )["suma"]
+    for n in range(1, loan.cuotas + 1):
         # El último tramo absorbe el residuo original. No alargar un plan ya agotado.
         base = min(loan.monto_cuota, loan.principal - loan.monto_cuota*(n-1))
         if n == loan.cuotas:
             base = loan.principal - loan.monto_cuota*(n-1)
         if base <= 0:
             raise ValidationError("El calendario de cuotas no concilia.")
-        if external < base:
-            return n, min(loan.saldo, base-external)
-        external -= base
+        if credited < base:
+            if n <= por_nomina:
+                raise ValidationError("El historial de cuotas no concilia con el calendario.")
+            return n, min(loan.saldo, base - credited)
+        credited -= base
     return loan.cuotas+1, D(0)
 
 
